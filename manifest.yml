@@ -338,6 +338,10 @@ modules:
             statusCode: 400
             contentType: application/json
             body: '{"status":"invalid_payload"}'
+          - key: busy
+            statusCode: 503
+            contentType: application/json
+            body: '{"status":"retry_later"}'
 
   consumer:
     - key: heavy-worker-consumer

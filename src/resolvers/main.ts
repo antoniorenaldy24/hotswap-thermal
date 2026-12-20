@@ -1,86 +1,2312 @@
+/**
+ * Main UI Resolver (`main-resolver`: `rack-wall-page`, `wave-custody-panel`, `hotswap-admin`, `04` §5.11).
+ *
+ * Implements EVERY resolver in `04` §5.11 with:
+ * - Strict Stage-A (`BROWSE_PROJECTS` / `EDIT_ISSUES` / `ADMINISTER`) and Stage-B (`waveCages(W)` / cage projects) authz.
+ * - Zero secret leakage (`06` §7.2): secrets NEVER returned except `secretOnce` once on `rotateHmac`.
+ * - Byte-identical `mcpConsoleExecute` parity directly invoking `MCP_HANDLER_MAP` (`asUser` only, `L-08`).
+ * - Packed 4-byte/cell `getHallView` encoding (`05` §6.3, <= 64 KiB).
+ * - `simulatePortalScan` executing `submitPortalScan` with hashed `channel = 'NOC_SIMULATED'` (B8).
+ */
 import Resolver from '@forge/resolver';
-import { sql } from '@forge/sql';
-import { kvs } from '@forge/kvs';
+import { webTrigger } from '@forge/api';
+import { z } from 'zod';
 import {
+  AdminBindBridgeIssueInputSchema,
+  AdminCreateBridgeIssueInputSchema,
+  ApproveSubstitutionInputSchema,
+  BayTransitionInputSchema,
+  CommitWaveInputSchema,
+  GetHallViewInputSchema,
   HotswapError,
   McpConsoleExecuteInputSchema,
-} from '../contracts';
-import { createAsUserJiraPort, route } from '../platform/jira/asUserPort';
+  NocConfirmPowerOnInputSchema,
+  ReserveSpareInputSchema,
+  RunCascadeInputSchema,
+  ScanSubmissionV1Schema,
+  SeedDemoInputSchema,
+  SignalV1Schema,
+  SolveResolverInputSchema,
+  SpareCapModeSchema,
+  SlotPathSchema,
+  UlidSchema,
+  type BayState,
+  type LotStatus,
+  type SlotState,
+  type SpareCapMode,
+} from '../contracts/index';
+import { verifyCageChain } from '../core/custodyCrypto';
+import {
+  explainSpareCoverDays,
+  formatPpmPercent,
+} from '../core/explain';
+import { BAD_BAY_WINDOW_MS, computeLotPosterior, evaluateBadBay } from '../core/hazardEngine';
+import { computeFleetImpact, computeSlotImpact } from '../core/impactModel';
+import { compareAscii } from '../core/ports';
+import type { RmaEvent } from '../core/rmaMachine';
+import { generateUlid, type PrngPort } from '../core/ulid';
+import { AuthzSession } from '../app/authz/authzService';
+import { HEADER_PROP_KEY } from '../app/bridge/bridgeService';
+import { executeCaptainAsk } from '../app/captain/captainRouter';
+import {
+  createEpochSealForCage,
+  exportSealedCustodyBundle,
+} from '../app/custody/custodyQueryService';
+import { approveUnrecordedSwapReconcile } from '../app/drift/driftService';
+import {
+  ingestSignals,
+  overrideLotQuarantine,
+  parseLogDryRun,
+  transitionBayHuman,
+} from '../app/faults/faultService';
+import type { McpQueuePushLike } from '../app/jobs/enqueueFromMcp';
+import {
+  loadPlanningContextFromDb,
+  MAX_SYNC_SOLVE_FAULTS,
+  planSwapWave,
+  runRandomCascadeAndPlan,
+  verifyWaveCertificateFromDb,
+} from '../app/planning/wavePlanService';
+import {
+  cancelWave as cancelWaveService,
+  commitWave as commitWaveService,
+  reserveSpareFromRetryPlan,
+} from '../app/waves/waveCommitService';
+import {
+  approveCrossCageSubstitution,
+  confirmPowerOn,
+  submitPortalScan,
+} from '../app/portal/portalCutSheetService';
 import { runSpike0Probes } from '../app/probes/spike0';
+import {
+  generateLemonEscalationPack,
+  recordBurnInResult,
+  transitionRmaCase,
+} from '../app/rma/rmaService';
+import {
+  adminRotateHmacKey,
+  adminRotateSigningKey,
+  bindExistingBridgeIssue,
+  createCageBridgeIssue,
+  getValidatorHeartbeat,
+  probeValidatorLive,
+} from '../app/setup/setupService';
+import { buildInPlaceholders, DbClient } from '../db/client';
+import {
+  getCageLedgerHead,
+  getCustodySeal,
+  listAllCanonicalLegsForCage,
+  listSigningKeys,
+} from '../db/custodyRepo';
+import type { FaultEventRow } from '../db/faultRepo';
+import { getSerialUnit, listLotHealths } from '../db/inventoryRepo';
+import { enqueueJobRow, listUiEventsSince } from '../db/jobRepo';
+import { listLineageRmaCasesInWindow } from '../db/rmaRepo';
+import {
+  computeIdempotencyHash,
+  getIdempotencyRecord,
+  insertAuditLog,
+  putIdempotencyRecord,
+  resolveIntegrityFinding,
+} from '../db/securityRepo';
+import {
+  getSlotByPath,
+  listSpareCages,
+  listUnclaimedFaultedSlots,
+  upsertSpareCage,
+} from '../db/topoRepo';
+import { getWaveById, getWaveByIssueKey } from '../db/waveRepo';
+import { MCP_LAST_INVOKED_KVS_KEY } from '../mcp/compose';
 import { MCP_HANDLER_MAP } from '../mcp/handlers';
+import { createCryptoPrngPort, verifyEd25519 } from '../platform/crypto';
+import { createAsAppJiraPort, type AsAppJiraPort } from '../platform/jira/asAppPort';
+import { createAsUserJiraPort, type AsUserJiraPort } from '../platform/jira/asUserPort';
+import { JiraRestClient } from '../platform/jira/routes';
+import {
+  AppConfigV1Schema,
+  CAPABILITY_PROBE_CACHE_KEY,
+  createForgeKvsPort,
+  createKvsSigner,
+  getAppConfigV1,
+  getUserSpareCapMode,
+  saveAppConfigV1,
+  setUserSpareCapMode,
+  type KvsPort,
+  type KvsSignerPort,
+} from '../platform/kvs';
+import { LlmAdapter } from '../platform/llm';
+import { createForgeLlmAdapter } from '../platform/llmForge';
+import { createForgeQueuePort, type QueuePort } from '../platform/queue';
+import {
+  createForgeRealtimeTransport,
+  RealtimePublisher,
+  type RealtimePublisherPort,
+} from '../platform/realtime';
+import { runDetectiveSweep } from '../workers/detective';
+import { pollPropertyMailboxAcks } from '../workers/jobs/propertyMailbox';
+
+export interface MainResolverRuntimeDeps {
+  db?: DbClient;
+  jiraAsUser?: AsUserJiraPort;
+  jiraAsApp?: AsAppJiraPort;
+  kvs?: KvsPort;
+  signer?: KvsSignerPort;
+  realtime?: RealtimePublisherPort;
+  queue?: QueuePort;
+  llm?: LlmAdapter | null;
+  prng?: PrngPort;
+  nowMs?: () => number;
+  getWebTriggerUrl?: (key: string) => Promise<string | null>;
+}
+
+const MAX_PARSE_LOG_BYTES = 262_144;
+const MAX_PARSE_LOG_LINES = 5_000;
+
+async function withResolverIdempotency<T extends Record<string, unknown>>(params: {
+  db: DbClient;
+  actorAaid: string;
+  scope: string;
+  clientRequestId?: string;
+  execute: () => Promise<T>;
+}): Promise<T & { replayed?: boolean }> {
+  const key = params.clientRequestId?.trim();
+  if (!key) {
+    return params.execute();
+  }
+  const idemHash = computeIdempotencyHash(params.scope, params.actorAaid, key);
+  const existing = await getIdempotencyRecord(params.db, idemHash);
+  if (existing !== null) {
+    return {
+      ...(JSON.parse(existing) as T),
+      replayed: true,
+    };
+  }
+  const result = await params.execute();
+  await putIdempotencyRecord(params.db, {
+    idemHash,
+    tool: params.scope,
+    responseJson: JSON.stringify(result),
+  });
+  return result;
+}
+
+const SLOT_STATE_PACK: Record<SlotState, number> = {
+  HEALTHY: 0,
+  WARN: 1,
+  FAULTED: 2,
+  SWAP_IN_PROGRESS: 3,
+  EMPTY: 4,
+};
+
+const BAY_STATE_PACK: Record<BayState, number> = {
+  OK: 0,
+  QUARANTINED: 1,
+  INSPECTION: 2,
+};
+
+const LOT_STATUS_PACK: Record<LotStatus, number> = {
+  OK: 0,
+  RELEASED_OVERRIDE: 0,
+  INSUFFICIENT_N: 1,
+  WATCH: 2,
+  QUARANTINED: 3,
+};
+
+function adaptQueueToMcpPush(queue: QueuePort): McpQueuePushLike {
+  return {
+    async push(ev) {
+      return queue.pushOne({
+        body: ev.body,
+        ...(ev.delayInSeconds ? { delayInSeconds: ev.delayInSeconds } : {}),
+      });
+    },
+  };
+}
+
+function buildRuntime(deps?: MainResolverRuntimeDeps) {
+  const nowMs = deps?.nowMs ?? (() => Date.now());
+  const prng = deps?.prng ?? createCryptoPrngPort();
+  const db = deps?.db ?? new DbClient({ clock: { nowMs } });
+  const kvs = deps?.kvs ?? createForgeKvsPort();
+  const jiraAsUser = deps?.jiraAsUser ?? createAsUserJiraPort();
+  const jiraAsApp = deps?.jiraAsApp ?? createAsAppJiraPort();
+  const signer = deps?.signer ?? createKvsSigner(kvs);
+  const realtime =
+    deps?.realtime ?? new RealtimePublisher(createForgeRealtimeTransport(), nowMs);
+  const queue = deps?.queue ?? createForgeQueuePort();
+  const mcpQueue = adaptQueueToMcpPush(queue);
+  const authz = new AuthzSession(jiraAsUser, kvs, nowMs);
+  const getWebTriggerUrl =
+    deps?.getWebTriggerUrl ??
+    (async (key: string) => {
+      try {
+        return await webTrigger.getUrl(key);
+      } catch {
+        return null;
+      }
+    });
+  const getLlm = (): LlmAdapter | null => {
+    if (deps?.llm !== undefined) return deps.llm;
+    try {
+      return createForgeLlmAdapter(kvs, nowMs);
+    } catch {
+      return null;
+    }
+  };
+  return {
+    db,
+    kvs,
+    jiraAsUser,
+    jiraAsApp,
+    signer,
+    realtime,
+    queue,
+    mcpQueue,
+    authz,
+    prng,
+    nowMs,
+    getWebTriggerUrl,
+    getLlm,
+  };
+}
+
+const SaveSetupInputSchema = z.object({
+  opsProjectKey: z.string().regex(/^[A-Z][A-Z0-9_]{1,15}$/).optional(),
+  serviceDeskId: z.string().min(1).max(32).optional(),
+  waveRequestTypeId: z.string().min(1).max(32).optional(),
+  jsmAvailable: z.boolean().optional(),
+  assetsWriteBack: z.boolean().optional(),
+  assetsWorkspaceId: z.string().min(1).max(128).optional(),
+  netboxTargetKind: z.enum(['MODULE', 'INVENTORY_ITEM']).optional(),
+  swapPowerOnWindowMin: z.number().int().min(1).max(1440).optional(),
+  idleRateCentsGpuHr: z.number().int().min(0).optional(),
+  xid63EscalateThreshold: z.number().int().min(2).max(20).optional(),
+  burnInSoakHours: z.number().int().min(1).max(168).optional(),
+  burnInAllowedSkips: z.array(z.string().min(1).max(128)).optional(),
+  rmaDefaultRemedy: z.string().min(1).max(500).optional(),
+  custodyMinRetentionDays: z.number().int().min(1).max(3650).optional(),
+  custodyPruneAtQuotaPct: z.number().int().min(10).max(99).optional(),
+  driftDeltasViaMcpOnlyConfirmed: z.boolean().optional(),
+  rovoDisabledOverride: z.boolean().optional(),
+});
+
+const SaveCagesInputSchema = z.object({
+  cages: z
+    .array(
+      z.object({
+        cageId: z.string().min(1).max(32),
+        siteCode: z.string().min(1).max(32),
+        hall: z.string().min(1).max(32),
+        projectKey: z.string().regex(/^[A-Z][A-Z0-9_]{1,15}$/),
+        techCapSwaps: z.number().int().min(1).max(64),
+        laborCents: z.number().int().min(0),
+        remoteHandsAaids: z.array(z.string().min(1).max(128)),
+        bridgeIssueKey: z.string().min(1).max(32).nullable().optional(),
+      }),
+    )
+    .min(1)
+    .max(64),
+});
+
+/**
+ * Pure injectable factory for ALL `main-resolver` endpoints (`04` §5.11).
+ */
+export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
+  const listAllCageIds = async (db: DbClient): Promise<string[]> => {
+    const cages = await listSpareCages(db, 200);
+    return cages.map((c) => String(c.cage_id)).sort(compareAscii);
+  };
+
+  return {
+    // -------------------------------------------------------------------------
+    // Bootstrap, KPI strip & User Prefs
+    // -------------------------------------------------------------------------
+    async getBootstrap() {
+      const rt = buildRuntime(deps);
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      if (!cfg?.opsProjectKey) {
+        return {
+          ok: true,
+          configured: false,
+          opsProjectKey: null,
+          capabilities: null,
+          kpi: null,
+          activeDemoBatch: null,
+          spareCapMode: 'HARD_STALL' as SpareCapMode,
+        };
+      }
+
+      const stageA = await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const [
+        spareCapMode,
+        capCache,
+        mcpLast,
+        demoRows,
+        faultCounts,
+        quarBays,
+        quarLots,
+        netboxPending,
+        hallsRows,
+        faultedSlots,
+      ] = await Promise.all([
+        getUserSpareCapMode(rt.kvs, stageA.accountId).catch(() => 'HARD_STALL' as SpareCapMode),
+        rt.kvs.get<Record<string, unknown>>(CAPABILITY_PROBE_CACHE_KEY).catch(() => undefined),
+        rt.kvs.get<{ at?: number; tool?: string }>(MCP_LAST_INVOKED_KVS_KEY).catch(() => undefined),
+        rt.db.query<{ batch_id: string; seed: number; profile: string; status: string; created_at: number }>(
+          "SELECT batch_id, seed, profile, status, created_at FROM demo_batch WHERE status IN ('SEEDING', 'ACTIVE') ORDER BY created_at DESC LIMIT 1",
+        ),
+        rt.db.queryLimited<{ fault_axis: string; cnt: number | string }>(
+          "SELECT f.fault_axis, COUNT(DISTINCT f.slot_path) AS cnt FROM fault_event f JOIN topo_slot s ON s.slot_path = f.slot_path WHERE s.slot_state IN ('FAULTED', 'SWAP_IN_PROGRESS', 'WARN') AND f.fault_axis IN ('CARD_HW', 'SLOT_HW', 'FACILITY') GROUP BY f.fault_axis LIMIT ?",
+          [],
+          10,
+        ),
+        rt.db.query<{ cnt: number | string }>(
+          "SELECT COUNT(*) AS cnt FROM topo_slot WHERE bay_state = 'QUARANTINED'",
+        ),
+        rt.db.query<{ cnt: number | string }>(
+          "SELECT COUNT(*) AS cnt FROM lot_health WHERE status = 'QUARANTINED'",
+        ),
+        rt.db.query<{ cnt: number | string }>(
+          "SELECT COUNT(*) AS cnt FROM netbox_delta WHERE ack_state IN ('PENDING', 'PUBLISHED')",
+        ),
+        rt.db.queryLimited<{ hall: string }>('SELECT DISTINCT hall FROM topo_slot ORDER BY hall ASC LIMIT ?', [], 32),
+        rt.db.queryLimited<{ slot_path: string }>(
+          "SELECT slot_path FROM topo_slot WHERE slot_state IN ('FAULTED', 'SWAP_IN_PROGRESS') ORDER BY slot_path ASC LIMIT ?",
+          [],
+          500,
+        ),
+      ]);
+
+      // Compute KPI strip impact & spare cover days per SKU (`05` §6.2, INV-15)
+      const planCtx = await loadPlanningContextFromDb(rt.db, {
+        idleRateCentsGpuHr: cfg.idleRateCentsGpuHr,
+      });
+      const fleetImpact = computeFleetImpact(
+        planCtx.impactWorld,
+        faultedSlots.map((s) => String(s.slot_path)),
+        spareCapMode,
+      );
+
+      const onHandBySku = new Map<string, number>();
+      for (const u of planCtx.units) {
+        if (!u.lotQuarantined && u.ntfCount < 2) {
+          onHandBySku.set(u.sku, (onHandBySku.get(u.sku) ?? 0) + 1);
+        }
+      }
+      const spareCover = [...planCtx.skuMap.values()]
+        .sort((a, b) => compareAscii(a.sku_class, b.sku_class))
+        .map((s) => {
+          const sku = String(s.sku_class);
+          const onHand = onHandBySku.get(sku) ?? 0;
+          const installedCount = planCtx.installedBySku.get(sku) ?? 0;
+          const fail90 = planCtx.failures90dBySku.get(sku) ?? 0;
+          const lambdaHat =
+            (Number(s.lambda_prior_fail) + fail90) /
+            Math.max(1, Number(s.lambda_prior_gpu_days) + installedCount * 90);
+          const dailyDemand = lambdaHat * installedCount;
+          const coverDays = dailyDemand > 0 ? Math.round((onHand / dailyDemand) * 10) / 10 : null;
+          const explain = explainSpareCoverDays({
+            cageId: 'FLEET',
+            skuClass: sku,
+            onHandUnits: onHand,
+            installedCount,
+            trailingFailures90d: fail90,
+            trailingGpuDays90d: Math.max(1, installedCount * 90),
+            priorFail: Number(s.lambda_prior_fail),
+            priorGpuDays: Number(s.lambda_prior_gpu_days),
+            leadTimeDays: Number(s.lead_time_days),
+          });
+          return { sku, onHand, coverDays, explain };
+        });
+
+      const openFaultsByAxis: Record<string, number> = { CARD_HW: 0, SLOT_HW: 0, FACILITY: 0 };
+      for (const r of faultCounts) {
+        openFaultsByAxis[String(r.fault_axis)] = Number(r.cnt);
+      }
+
+      const mcpActive = Boolean(mcpLast?.at && rt.nowMs() - Number(mcpLast.at) <= 7 * 86_400_000);
+      const demo = demoRows[0];
+
+      return {
+        ok: true,
+        configured: true,
+        opsProjectKey: cfg.opsProjectKey,
+        jsmAvailable: cfg.jsmAvailable,
+        rovoDisabledOverride: cfg.rovoDisabledOverride,
+        halls: hallsRows.map((h) => String(h.hall)),
+        spareCapMode,
+        permissions: stageA.permissions,
+        capabilities: {
+          ...(capCache ?? {}),
+          mcpActive,
+          mcpLastInvokedAt: mcpLast?.at ?? null,
+        },
+        kpi: {
+          capacityOfflineRateCentsHr: fleetImpact.totalRateCentsHr,
+          capacityOfflineOneTimeCents: fleetImpact.totalCkptPenaltyCents,
+          capacityOfflineHeadline: fleetImpact.displayHeadline,
+          openFaultsByAxis,
+          baysQuarantined: Number(quarBays[0]?.cnt ?? 0),
+          lotsOnHold: Number(quarLots[0]?.cnt ?? 0),
+          netboxPending: Number(netboxPending[0]?.cnt ?? 0),
+          spareCover,
+        },
+        activeDemoBatch: demo
+          ? {
+              batchId: String(demo.batch_id),
+              seed: Number(demo.seed),
+              profile: String(demo.profile),
+              status: String(demo.status),
+              createdAt: Number(demo.created_at),
+            }
+          : null,
+      };
+    },
+
+    async setSpareCapMode({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ mode: SpareCapModeSchema }).safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid spareCapMode', { issues: parsed.error.issues });
+      }
+      await setUserSpareCapMode(rt.kvs, stageA.accountId, parsed.data.mode);
+      return { ok: true, mode: parsed.data.mode };
+    },
+
+    // -------------------------------------------------------------------------
+    // Rack Wall Packed Hall View & Slot Detail (`05` §6.3)
+    // -------------------------------------------------------------------------
+    async getHallView({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = GetHallViewInputSchema.safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid hall parameter', { issues: parsed.error.issues });
+      }
+      const hall = parsed.data.hall;
+
+      const allCageIds = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCageIds, 'BROWSE_PROJECTS', 'FILTER');
+
+      const [slots, allCages, serialsInHall, lots, openDrifts, domMembers, activeWaveSlots] = await Promise.all([
+        rt.db.queryLimited<{
+          slot_path: string;
+          required_sku: string;
+          home_cage_id: string;
+          installed_sn: string | null;
+          slot_state: SlotState;
+          bay_state: BayState;
+          updated_at: number;
+        }>(
+          'SELECT slot_path, required_sku, home_cage_id, installed_sn, slot_state, bay_state, updated_at FROM topo_slot WHERE hall = ? ORDER BY slot_path ASC LIMIT ?',
+          [hall],
+          3000,
+        ),
+        listSpareCages(rt.db, 200),
+        rt.db.queryLimited<{ serial: string; sku_class: string; lot_id: string; card_suspect: number }>(
+          "SELECT serial, sku_class, lot_id, card_suspect FROM serial_unit WHERE location_ref LIKE ? LIMIT ?",
+          [`slot:${hall}.%`],
+          3000,
+        ),
+        listLotHealths(rt.db, undefined, 500),
+        rt.db.queryLimited<{ slot_path: string }>(
+          "SELECT DISTINCT slot_path FROM drift_finding WHERE resolution = 'OPEN' AND slot_path LIKE ? LIMIT ?",
+          [`${hall}.%`],
+          3000,
+        ),
+        rt.db.queryLimited<{ slot_path: string; domain_id: string }>(
+          'SELECT slot_path, domain_id FROM domain_member WHERE slot_path LIKE ? AND job_marker = 1 ORDER BY slot_path ASC LIMIT ?',
+          [`${hall}.%`],
+          2048,
+        ),
+        rt.db.queryLimited<{ slot_path: string }>(
+          "SELECT DISTINCT a.slot_path FROM swap_assignment a JOIN swap_wave w ON w.wave_id = a.wave_id WHERE w.status IN ('PLANNED', 'COMMITTING', 'ACTIVE') AND a.slot_path LIKE ? LIMIT ?",
+          [`${hall}.%`],
+          1000,
+        ),
+      ]);
+
+      const visibleSlots = slots.filter((s) => sb.permittedCages.has(String(s.home_cage_id)));
+
+      const serialMap = new Map(serialsInHall.map((u) => [String(u.serial), u]));
+      const lotStatusMap = new Map(lots.map((l) => [`${l.sku_class}|${l.lot_id}`, l.status]));
+      const driftSet = new Set(openDrifts.map((d) => String(d.slot_path)));
+      const inWaveSet = new Set(activeWaveSlots.map((a) => String(a.slot_path)));
+      const slotDomainMap = new Map<string, string>();
+      for (const m of domMembers) {
+        if (!slotDomainMap.has(String(m.slot_path))) {
+          slotDomainMap.set(String(m.slot_path), String(m.domain_id));
+        }
+      }
+
+      const skus: string[] = [];
+      const skuToIdx = new Map<string, number>();
+      const domains: string[] = ['']; // index 0 = unassigned
+      const domainToIdx = new Map<string, number>();
+
+      const buf = new Uint8Array(visibleSlots.length * 4);
+      const legendCounts = {
+        HEALTHY: 0,
+        WARN: 0,
+        FAULTED: 0,
+        SWAP_IN_PROGRESS: 0,
+        EMPTY: 0,
+        BAY_QUARANTINED: 0,
+        BAY_INSPECTION: 0,
+        DRIFT: 0,
+      };
+      let version = 0;
+
+      for (let i = 0; i < visibleSlots.length; i++) {
+        const s = visibleSlots[i]!;
+        const sp = String(s.slot_path);
+        const upd = Number(s.updated_at);
+        if (upd > version) version = upd;
+
+        legendCounts[s.slot_state]++;
+        if (s.bay_state === 'QUARANTINED') legendCounts.BAY_QUARANTINED++;
+        if (s.bay_state === 'INSPECTION') legendCounts.BAY_INSPECTION++;
+
+        const hasDrift = driftSet.has(sp);
+        if (hasDrift) legendCounts.DRIFT++;
+        const unit = s.installed_sn ? serialMap.get(String(s.installed_sn)) : undefined;
+        const cardSuspect = unit && Number(unit.card_suspect) === 1 ? 1 : 0;
+        const inWave = inWaveSet.has(sp) ? 1 : 0;
+
+        const b0 =
+          (SLOT_STATE_PACK[s.slot_state] & 0x07) |
+          ((BAY_STATE_PACK[s.bay_state] & 0x03) << 3) |
+          ((hasDrift ? 1 : 0) << 5) |
+          (cardSuspect << 6) |
+          (inWave << 7);
+
+        const sku = String(s.required_sku);
+        let skuIdx = skuToIdx.get(sku);
+        if (skuIdx === undefined) {
+          skuIdx = skus.length;
+          skus.push(sku);
+          skuToIdx.set(sku, skuIdx);
+        }
+
+        const lotStatus: LotStatus = unit
+          ? (lotStatusMap.get(`${unit.sku_class}|${unit.lot_id}`) ?? 'OK')
+          : 'OK';
+        const domId = slotDomainMap.get(sp);
+        let domIdx = 0;
+        if (domId) {
+          const existingIdx = domainToIdx.get(domId);
+          if (existingIdx !== undefined) {
+            domIdx = existingIdx;
+          } else {
+            domIdx = domains.length;
+            domains.push(domId);
+            domainToIdx.set(domId, domIdx);
+          }
+        }
+
+        const b2 = ((LOT_STATUS_PACK[lotStatus] & 0x03) << 6) | ((domIdx >> 8) & 0x3f);
+        const b3 = domIdx & 0xff;
+
+        const base = i * 4;
+        buf[base] = b0;
+        buf[base + 1] = skuIdx & 0xff;
+        buf[base + 2] = b2;
+        buf[base + 3] = b3;
+      }
+
+      // Cage dock summaries with techCapSwaps for INV-15 popover (`05` §6.2 M8-P4)
+      const spareCounts = await rt.db.queryLimited<{ location_ref: string; sku_class: string; cnt: number | string }>(
+        "SELECT location_ref, sku_class, COUNT(*) AS cnt FROM serial_unit WHERE state = 'SPARE_AVAIL' AND pending_intent IS NULL GROUP BY location_ref, sku_class LIMIT ?",
+        [],
+        500,
+      );
+      const cageSparesMap = new Map<string, Record<string, number>>();
+      for (const sc of spareCounts) {
+        const loc = String(sc.location_ref);
+        if (!loc.startsWith('cage:')) continue;
+        const cid = loc.slice(5);
+        const entry = cageSparesMap.get(cid) ?? {};
+        entry[String(sc.sku_class)] = Number(sc.cnt);
+        cageSparesMap.set(cid, entry);
+      }
+
+      const hallCages = allCages
+        .filter((c) => sb.permittedCages.has(String(c.cage_id)) && (String(c.hall) === hall || String(c.cage_id).endsWith('SPC-Z')))
+        .map((c) => ({
+          cageId: String(c.cage_id),
+          hall: String(c.hall),
+          techCapSwaps: Number(c.tech_cap_swaps),
+          techCapLabel: `Tech capacity: ${Number(c.tech_cap_swaps)} swaps per wave (admin-set)`,
+          laborCents: Number(c.labor_cents),
+          onHandBySku: cageSparesMap.get(String(c.cage_id)) ?? {},
+        }));
+
+      return {
+        ok: true,
+        hall,
+        version,
+        slotCount: visibleSlots.length,
+        cells: Buffer.from(buf).toString('base64'),
+        skus,
+        domains,
+        legendCounts,
+        cages: hallCages,
+        ...(sb.filteredCages.length > 0 ? { filteredCages: sb.filteredCages } : {}),
+      };
+    },
+
+    async getSlotDetail({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ slotPath: SlotPathSchema }).safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid slotPath', { issues: parsed.error.issues });
+      }
+      const slot = await getSlotByPath(rt.db, parsed.data.slotPath);
+      if (!slot) throw new HotswapError('E_NOT_FOUND', `Slot ${parsed.data.slotPath} not found`);
+
+      await rt.authz.checkStageBCages(rt.db, [String(slot.home_cage_id)], 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+
+      const nowDb = await rt.db.nowDbMs();
+      const since30d = Math.max(0, nowDb - BAD_BAY_WINDOW_MS);
+      const [unit, faults30d, mode, cfg, activeAssigns] = await Promise.all([
+        slot.installed_sn ? getSerialUnit(rt.db, String(slot.installed_sn)) : Promise.resolve(null),
+        rt.db.queryLimited<FaultEventRow>(
+          'SELECT dedupe_hash, event_id, slot_path, serial, gpu_uuid, signal_code, xid_code, fault_axis, policy, observed_at, observed_src, ingest_channel, raw_excerpt, reporter, applied_at, demo_batch_id FROM fault_event WHERE slot_path = ? AND observed_at >= ? ORDER BY observed_at DESC LIMIT ?',
+          [slot.slot_path, since30d],
+          100,
+        ),
+        getUserSpareCapMode(rt.kvs, stageA.accountId).catch(() => 'HARD_STALL' as SpareCapMode),
+        getAppConfigV1(rt.kvs).catch(() => null),
+        rt.db.queryLimited<{ wave_id: string; attempt: number; scan_state: string; assigned_serial: string | null }>(
+          "SELECT a.wave_id, a.attempt, a.scan_state, a.assigned_serial FROM swap_assignment a JOIN swap_wave w ON w.wave_id = a.wave_id WHERE a.slot_path = ? AND w.status IN ('PLANNED', 'COMMITTING', 'ACTIVE') ORDER BY a.attempt DESC LIMIT ?",
+          [slot.slot_path],
+          5,
+        ),
+      ]);
+
+      const bayEval = evaluateBadBay({
+        slotPath: slot.slot_path,
+        cooling: slot.cooling_class,
+        currentBayState: slot.bay_state,
+        bayClearedAtMs: Number(slot.bay_cleared_at),
+        nowMs: nowDb,
+        events: faults30d
+          .filter((f) => f.fault_axis === 'SLOT_HW')
+          .map((f) => ({
+            serial: f.serial ? String(f.serial) : null,
+            axis: f.fault_axis,
+            signalCode: String(f.signal_code),
+            observedAtMs: Number(f.observed_at),
+          })),
+      });
+
+      const planCtx = await loadPlanningContextFromDb(rt.db, {
+        idleRateCentsGpuHr: cfg?.idleRateCentsGpuHr,
+        nowDbMs: nowDb,
+      });
+      const impact = computeSlotImpact(planCtx.impactWorld, slot.slot_path, mode);
+      const singleSlotFleetImpact = computeFleetImpact(planCtx.impactWorld, [slot.slot_path], mode);
+
+      return {
+        ok: true,
+        slot,
+        unit,
+        faults30d,
+        bayEvaluation: bayEval,
+        bayExplain: bayEval.explain,
+        impact,
+        impactExplain: singleSlotFleetImpact.explain,
+        activeAssignments: activeAssigns,
+      };
+    },
+
+    // -------------------------------------------------------------------------
+    // Solve, Plan, Certificate Chunks & Waves
+    // -------------------------------------------------------------------------
+    async solve({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = SolveResolverInputSchema.safeParse(payload ?? {});
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid solve payload', { issues: parsed.error.issues });
+      }
+      const allCageIds = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCageIds, 'BROWSE_PROJECTS', 'FILTER');
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+
+      const faultedProbe = await listUnclaimedFaultedSlots(rt.db, parsed.data.scopePath, MAX_SYNC_SOLVE_FAULTS + 1);
+      const visibleFaulted = faultedProbe.filter((s) => sb.permittedCages.has(String(s.home_cage_id)));
+      if (visibleFaulted.length > MAX_SYNC_SOLVE_FAULTS) {
+        const nowDb = await rt.db.nowDbMs();
+        const jobId = generateUlid({ nowMs: () => nowDb }, rt.prng);
+        const paramsObj = {
+          scopePath: parsed.data.scopePath,
+          mode: parsed.data.mode,
+          createdBy: stageA.accountId,
+          permittedCages: [...sb.permittedCages].sort(compareAscii),
+        };
+        const enq = await enqueueJobRow(rt.db, {
+          jobId,
+          jobType: 'SOLVE_LARGE',
+          paramsJson: JSON.stringify(paramsObj),
+          createdBy: stageA.accountId,
+          nowDbMs: nowDb,
+        });
+        if (enq.enqueued) {
+          await rt.queue.pushOne({ body: { jobId: enq.jobId, jobType: 'SOLVE_LARGE', params: paramsObj } });
+        }
+        return { ok: true, asyncJobId: enq.jobId, coalesced: !enq.enqueued, faultCount: visibleFaulted.length };
+      }
+
+      const plan = await planSwapWave(
+        {
+          db: rt.db,
+          realtime: rt.realtime,
+          prng: rt.prng,
+          idleRateCentsGpuHr: cfg?.idleRateCentsGpuHr,
+        },
+        {
+          scopePath: parsed.data.scopePath,
+          mode: parsed.data.mode,
+          createdBy: stageA.accountId,
+          permittedCages: sb.permittedCages,
+          filteredCages: sb.filteredCages,
+        },
+      );
+      const { rawPlan: _omit, ...summary } = plan;
+      return { ok: true, ...summary, greedyAssignments: plan.rawPlan.greedy.assignments };
+    },
+
+    async getPlan({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ waveId: UlidSchema }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid waveId');
+      const wave = await getWaveById(rt.db, parsed.data.waveId);
+      if (!wave) throw new HotswapError('E_NOT_FOUND', `Wave ${parsed.data.waveId} not found`);
+      await rt.authz.checkStageBWave(rt.db, parsed.data.waveId, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+
+      const assignments = await rt.db.queryLimited<Record<string, unknown>>(
+        'SELECT wave_id, slot_path, attempt, assign_kind, pulled_serial_expected, pulled_serial_scanned, assigned_serial, installed_serial_scanned, substitution_of, source_cage_id, eta_min, edge_obj60, edge_cash60, plan_digest, scan_state, exception_code, scanned_by, installed_at, verified_at, verify_evidence FROM swap_assignment WHERE wave_id = ? ORDER BY slot_path ASC, attempt ASC LIMIT ?',
+        [parsed.data.waveId],
+        500,
+      );
+      return { ok: true, wave, assignments };
+    },
+
+    async getCertChunk({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ waveId: UlidSchema, n: z.number().int().min(0).max(100) }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid cert chunk request');
+      const wave = await getWaveById(rt.db, parsed.data.waveId);
+      if (!wave) throw new HotswapError('E_NOT_FOUND', `Wave ${parsed.data.waveId} not found`);
+      await rt.authz.checkStageBWave(rt.db, parsed.data.waveId, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+
+      const rows = await rt.db.query<{ chunk_no: number; body: string }>(
+        'SELECT chunk_no, body FROM wave_cert_chunk WHERE wave_id = ? AND chunk_no = ? LIMIT 1',
+        [parsed.data.waveId, parsed.data.n],
+      );
+      if (!rows[0]) throw new HotswapError('E_NOT_FOUND', `Certificate chunk ${parsed.data.n} not found`);
+      return {
+        ok: true,
+        waveId: parsed.data.waveId,
+        chunkNo: Number(rows[0].chunk_no),
+        totalChunks: Number(wave.cert_chunks),
+        certSha256: String(wave.cert_sha256),
+        body: String(rows[0].body),
+      };
+    },
+
+    async listWaves() {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const allCageIds = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCageIds, 'BROWSE_PROJECTS', 'FILTER');
+      const rawWaves = await rt.db.queryLimited<Record<string, unknown>>(
+        'SELECT wave_id, status, scope_path, spare_cap_mode, fault_count, expedite_count, blocked_bay_count, optimal_obj60, greedy_obj60, optimal_cash60, greedy_cash60, jira_issue_key, cert_verified, max_violation, created_by, created_at, updated_at, expires_at FROM swap_wave ORDER BY created_at DESC LIMIT ?',
+        [],
+        100,
+      );
+      if (sb.filteredCages.length === 0 || rawWaves.length === 0) {
+        return { ok: true, waves: rawWaves };
+      }
+      // Filter summary rows by Stage-B `waveCages(W)` (M9)
+      const waveIds = rawWaves.map((w) => String(w.wave_id));
+      const waveCageRows = await rt.db.queryLimited<{
+        wave_id: string;
+        source_cage_id: string | null;
+        home_cage_id: string | null;
+      }>(
+        `SELECT a.wave_id, a.source_cage_id, s.home_cage_id FROM swap_assignment a LEFT JOIN topo_slot s ON s.slot_path = a.slot_path WHERE a.wave_id IN ${buildInPlaceholders(waveIds.length)} LIMIT ?`,
+        waveIds,
+        2000,
+      );
+      const cagesByWave = new Map<string, Set<string>>();
+      for (const r of waveCageRows) {
+        const wid = String(r.wave_id);
+        let set = cagesByWave.get(wid);
+        if (!set) {
+          set = new Set<string>();
+          cagesByWave.set(wid, set);
+        }
+        if (r.home_cage_id) set.add(String(r.home_cage_id));
+        if (r.source_cage_id) set.add(String(r.source_cage_id));
+      }
+      const waves = rawWaves.filter((w) => {
+        const cages = cagesByWave.get(String(w.wave_id));
+        if (!cages || cages.size === 0) return true;
+        for (const c of cages) {
+          if (!sb.permittedCages.has(c)) return false;
+        }
+        return true;
+      });
+      return {
+        ok: true,
+        waves,
+        filteredCages: sb.filteredCages,
+      };
+    },
+
+    async getIssuePanelData({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ issueKey: z.string().min(1).max(32) }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid issueKey');
+      const wave = await getWaveByIssueKey(rt.db, parsed.data.issueKey);
+      if (wave) {
+        await rt.authz.checkStageBWave(rt.db, String(wave.wave_id), 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+        const [assignments, legs] = await Promise.all([
+          rt.db.queryLimited<Record<string, unknown>>(
+            'SELECT slot_path, attempt, assign_kind, assigned_serial, installed_serial_scanned, source_cage_id, scan_state, exception_code, verify_evidence FROM swap_assignment WHERE wave_id = ? ORDER BY slot_path ASC, attempt ASC LIMIT ?',
+            [wave.wave_id],
+            200,
+          ),
+          rt.db.queryLimited<Record<string, unknown>>(
+            'SELECT cage_id, seq, leg, serial, loc_ref, delta, event_type, channel, actor_aaid, entry_hash, created_at FROM custody_leg WHERE wave_id = ? ORDER BY seq ASC, leg ASC LIMIT ?',
+            [wave.wave_id],
+            200,
+          ),
+        ]);
+        return { ok: true, kind: 'WAVE' as const, wave, assignments, custodyLegs: legs };
+      }
+      const rmaRows = await rt.db.queryLimited<Record<string, unknown>>(
+        'SELECT rma_id, serial, lineage_id, state, fault_axis, oem_rma_ref, replacement_serial, opened_at FROM rma_case WHERE jira_issue_key = ? LIMIT ?',
+        [parsed.data.issueKey],
+        20,
+      );
+      if (rmaRows.length > 0) {
+        return { ok: true, kind: 'RMA' as const, rmaCases: rmaRows };
+      }
+      return { ok: true, kind: 'NONE' as const };
+    },
+
+    async commitWave({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = CommitWaveInputSchema.safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid commitWave input', { issues: parsed.error.issues });
+      }
+      const allCageIds = await listAllCageIds(rt.db);
+      const editablePool = await rt.authz.checkStageBCages(rt.db, allCageIds, 'EDIT_ISSUES', 'FILTER');
+      const res = await commitWaveService(
+        {
+          db: rt.db,
+          jiraAsUser: rt.jiraAsUser,
+          kvs: rt.kvs,
+          signer: rt.signer,
+          realtime: rt.realtime,
+          mcpQueue: rt.mcpQueue,
+          prng: rt.prng,
+        },
+        {
+          waveId: parsed.data.waveId,
+          planDigest: parsed.data.planDigest,
+          actorAaid: stageA.accountId,
+          channel: 'UI',
+          idempotencyKey: parsed.data.idempotencyKey,
+          permittedCages: editablePool.permittedCages,
+          assertWaveCagesEditable: async (wid) => {
+            await rt.authz.checkStageBWave(rt.db, wid, 'EDIT_ISSUES', 'REQUIRE_ALL');
+          },
+        },
+      );
+      return { ok: true, ...res };
+    },
+
+    async cancelWave({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z
+        .object({ waveId: UlidSchema, clientRequestId: z.string().min(1).max(64).optional() })
+        .safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid waveId');
+      await rt.authz.checkStageBWave(rt.db, parsed.data.waveId, 'EDIT_ISSUES', 'REQUIRE_ALL');
+      return withResolverIdempotency({
+        db: rt.db,
+        actorAaid: stageA.accountId,
+        scope: 'ui:cancelWave',
+        clientRequestId: parsed.data.clientRequestId,
+        execute: async () => {
+          const res = await cancelWaveService(
+            { db: rt.db, signer: rt.signer, realtime: rt.realtime, prng: rt.prng },
+            { waveId: parsed.data.waveId, actorAaid: stageA.accountId, channel: 'UI' },
+          );
+          return { ok: true as const, ...res };
+        },
+      });
+    },
+
+    async reserveSpare({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = ReserveSpareInputSchema.extend({
+        clientRequestId: z.string().min(1).max(64).optional(),
+      }).safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid reserveSpare input', { issues: parsed.error.issues });
+      }
+      return withResolverIdempotency({
+        db: rt.db,
+        actorAaid: stageA.accountId,
+        scope: 'ui:reserveSpare',
+        clientRequestId: parsed.data.clientRequestId,
+        execute: async () => {
+          const res = await reserveSpareFromRetryPlan(
+            { db: rt.db, signer: rt.signer, realtime: rt.realtime, prng: rt.prng },
+            {
+              waveId: parsed.data.waveId,
+              slotPath: parsed.data.slotPath,
+              planDigest: parsed.data.planDigest,
+              actorAaid: stageA.accountId,
+              channel: 'UI',
+              assertCagesEditable: async (cages) => {
+                await rt.authz.checkStageBCages(rt.db, cages, 'EDIT_ISSUES', 'REQUIRE_ALL');
+              },
+            },
+          );
+          return { ok: true as const, ...res };
+        },
+      });
+    },
+
+    async verifyCertificate({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ waveId: UlidSchema }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid waveId');
+      const wave = await getWaveById(rt.db, parsed.data.waveId);
+      if (!wave) throw new HotswapError('E_NOT_FOUND', `Wave ${parsed.data.waveId} not found`);
+      await rt.authz.checkStageBWave(rt.db, parsed.data.waveId, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+      const res = await verifyWaveCertificateFromDb(rt.db, parsed.data.waveId);
+      return { ok: true, ...res };
+    },
+
+    async confirmPowerOn({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = NocConfirmPowerOnInputSchema.safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid confirmPowerOn input', { issues: parsed.error.issues });
+      }
+      await rt.authz.checkStageBWave(rt.db, parsed.data.waveId, 'EDIT_ISSUES', 'REQUIRE_ALL');
+      const res = await confirmPowerOn(
+        { db: rt.db, realtime: rt.realtime, prng: rt.prng },
+        {
+          waveId: parsed.data.waveId,
+          slotPath: parsed.data.slotPath,
+          actorAaid: stageA.accountId,
+          evidence: 'NOC_CONFIRM',
+        },
+      );
+      return { ok: true, ...res };
+    },
+
+    async approveSubstitution({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = ApproveSubstitutionInputSchema.safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid approveSubstitution input', { issues: parsed.error.issues });
+      }
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      const res = await approveCrossCageSubstitution(
+        {
+          db: rt.db,
+          signer: rt.signer,
+          realtime: rt.realtime,
+          mcpQueue: rt.mcpQueue,
+          prng: rt.prng,
+          netboxTargetKind: cfg?.netboxTargetKind ?? 'MODULE',
+        },
+        {
+          waveId: parsed.data.waveId,
+          slotPath: parsed.data.slotPath,
+          actorAaid: stageA.accountId,
+          clientRequestId: parsed.data.clientRequestId,
+          assertCagesEditable: async (cages) => {
+            await rt.authz.checkStageBCages(rt.db, cages, 'EDIT_ISSUES', 'REQUIRE_ALL');
+          },
+        },
+      );
+      return { ok: true, ...res };
+    },
+
+    async simulatePortalScan({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const schema = z.object({
+        waveId: UlidSchema,
+        submission: ScanSubmissionV1Schema,
+      });
+      const parsed = schema.safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid simulatePortalScan input', { issues: parsed.error.issues });
+      }
+      await rt.authz.checkStageBWave(rt.db, parsed.data.waveId, 'EDIT_ISSUES', 'REQUIRE_ALL');
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      const outcome = await submitPortalScan(
+        {
+          db: rt.db,
+          signer: rt.signer,
+          realtime: rt.realtime,
+          mcpQueue: rt.mcpQueue,
+          prng: rt.prng,
+          netboxTargetKind: cfg?.netboxTargetKind ?? 'MODULE',
+        },
+        {
+          waveId: parsed.data.waveId,
+          submission: parsed.data.submission,
+          actorAaid: stageA.accountId,
+          channel: 'NOC_SIMULATED',
+        },
+      );
+      return { ok: true, ...outcome };
+    },
+
+    async runCascade({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = RunCascadeInputSchema.extend({
+        clientRequestId: z.string().min(1).max(64).optional(),
+      }).safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid runCascade input', { issues: parsed.error.issues });
+      }
+      const allCageIds = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCageIds, 'EDIT_ISSUES', 'FILTER');
+      const mode = await getUserSpareCapMode(rt.kvs, stageA.accountId).catch(() => 'HARD_STALL' as SpareCapMode);
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      return withResolverIdempotency({
+        db: rt.db,
+        actorAaid: stageA.accountId,
+        scope: 'ui:runCascade',
+        clientRequestId: parsed.data.clientRequestId,
+        execute: async () => {
+          const res = await runRandomCascadeAndPlan(
+            {
+              db: rt.db,
+              realtime: rt.realtime,
+              prng: rt.prng,
+              idleRateCentsGpuHr: cfg?.idleRateCentsGpuHr,
+            },
+            {
+              seed: parsed.data.seed,
+              count: parsed.data.count,
+              actorAaid: stageA.accountId,
+              mode,
+              permittedCages: sb.permittedCages,
+            },
+          );
+          const { rawPlan: _omit, ...planSummary } = res.plan;
+          return { ok: true as const, cascade: res.cascade, plan: planSummary };
+        },
+      });
+    },
+
+    // -------------------------------------------------------------------------
+    // Log Drop, Bay Lifecycle & Lots
+    // -------------------------------------------------------------------------
+    async parseLog({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const rawObj = (payload && typeof payload === 'object' ? payload : {}) as { text?: unknown };
+      if (typeof rawObj.text === 'string') {
+        if (
+          Buffer.byteLength(rawObj.text, 'utf8') > MAX_PARSE_LOG_BYTES ||
+          rawObj.text.split(/\r?\n/).length > MAX_PARSE_LOG_LINES
+        ) {
+          throw new HotswapError(
+            'E_INPUT_TOO_LARGE',
+            `Log text exceeds bounds (${MAX_PARSE_LOG_BYTES} bytes / ${MAX_PARSE_LOG_LINES} lines max)`,
+          );
+        }
+      }
+      const parsed = z
+        .object({
+          text: z.string().min(1),
+          bootTimeMs: z.number().int().min(0).optional(),
+          nodeContext: z.string().min(1).max(160).optional(),
+        })
+        .safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid parseLog input', { issues: parsed.error.issues });
+      }
+      const allCageIds = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCageIds, 'BROWSE_PROJECTS', 'FILTER');
+      const result = await parseLogDryRun(rt.db, {
+        rawLog: parsed.data.text,
+        bootTimeMs: parsed.data.bootTimeMs,
+        defaultNodePath: parsed.data.nodeContext,
+        permittedCages: sb.permittedCages,
+      });
+      return { ok: true, ...result };
+    },
+
+    async commitSignals({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z
+        .object({
+          signals: z.array(SignalV1Schema).min(1).max(500),
+          clientRequestId: z.string().min(1).max(64).optional(),
+        })
+        .safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid commitSignals input', { issues: parsed.error.issues });
+      }
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      return withResolverIdempotency({
+        db: rt.db,
+        actorAaid: stageA.accountId,
+        scope: 'ui:commitSignals',
+        clientRequestId: parsed.data.clientRequestId,
+        execute: async () => {
+          const res = await ingestSignals(
+            {
+              db: rt.db,
+              realtime: rt.realtime,
+              prng: rt.prng,
+              xid63EscalateThreshold: cfg?.xid63EscalateThreshold,
+            },
+            {
+              ingestChannel: 'LOG_DROP',
+              reporter: stageA.accountId,
+              structuredSignals: parsed.data.signals,
+              assertSlotCagesPermitted: async (cages) => {
+                await rt.authz.checkStageBCages(rt.db, cages, 'EDIT_ISSUES', 'REQUIRE_ALL');
+              },
+            },
+          );
+          return { ok: true as const, ...res };
+        },
+      });
+    },
+
+    async bayTransition({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = BayTransitionInputSchema.extend({
+        clientRequestId: z.string().min(1).max(64).optional(),
+      }).safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid bayTransition input', { issues: parsed.error.issues });
+      }
+      const slot = await getSlotByPath(rt.db, parsed.data.slotPath);
+      if (!slot) throw new HotswapError('E_NOT_FOUND', `Slot ${parsed.data.slotPath} not found`);
+      await rt.authz.checkStageBCages(rt.db, [String(slot.home_cage_id)], 'EDIT_ISSUES', 'REQUIRE_ALL');
+
+      let hasAdminister = false;
+      if (slot.bay_state === 'QUARANTINED' && parsed.data.to === 'OK') {
+        await rt.authz.requireAdmin();
+        hasAdminister = true;
+      }
+
+      return withResolverIdempotency({
+        db: rt.db,
+        actorAaid: stageA.accountId,
+        scope: 'ui:bayTransition',
+        clientRequestId: parsed.data.clientRequestId,
+        execute: async () => {
+          const res = await transitionBayHuman(
+            { db: rt.db, realtime: rt.realtime, prng: rt.prng },
+            {
+              slotPath: parsed.data.slotPath,
+              to: parsed.data.to,
+              actorAaid: stageA.accountId,
+              hasEditIssues: stageA.permissions.EDIT_ISSUES,
+              hasAdminister,
+              checklist: parsed.data.checklist,
+              reason: parsed.data.reason,
+            },
+          );
+          return { ok: true as const, ...res };
+        },
+      });
+    },
+
+    async getLots({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          skuClass: z.string().min(1).max(64).optional(),
+          lotId: z.string().min(1).max(48).optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid getLots filter');
+
+      const rows = await listLotHealths(rt.db, parsed.data, 200);
+      return {
+        ok: true,
+        lots: rows.map((r) => ({
+          skuClass: String(r.sku_class),
+          lotId: String(r.lot_id),
+          nEff: Number(r.n_eff),
+          kFail: Number(r.k_fail),
+          pMeanPpm: Number(r.p_mean_ppm),
+          pLoPpm: Number(r.p_lo_ppm),
+          pHiPpm: Number(r.p_hi_ppm),
+          status: r.status,
+          overrideBy: r.override_by,
+          overrideReason: r.override_reason,
+          display: `${r.k_fail}/${r.n_eff} (${formatPpmPercent(Number(r.p_mean_ppm))}, 95% CrI ${formatPpmPercent(Number(r.p_lo_ppm))}–${formatPpmPercent(Number(r.p_hi_ppm))})`,
+          explain: computeLotPosterior({
+            skuClass: String(r.sku_class),
+            lotId: String(r.lot_id),
+            nEff: Number(r.n_eff),
+            kFail: Number(r.k_fail),
+            previousStatus: r.status,
+          }).explain,
+        })),
+      };
+    },
+
+    async overrideLot({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = z
+        .object({
+          skuClass: z.string().min(1).max(64),
+          lotId: z.string().min(1).max(48),
+          reason: z.string().min(20).max(500),
+        })
+        .safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid overrideLot input (reason >= 20 chars required)', {
+          issues: parsed.error.issues,
+        });
+      }
+      const res = await overrideLotQuarantine(
+        { db: rt.db, realtime: rt.realtime, prng: rt.prng },
+        {
+          skuClass: parsed.data.skuClass,
+          lotId: parsed.data.lotId,
+          actorAaid: admin.accountId,
+          hasAdminister: true,
+          reason: parsed.data.reason,
+        },
+      );
+      return { ok: true, ...res };
+    },
+
+    // -------------------------------------------------------------------------
+    // RMA Lineage, Burn-In & Lemon x2 Pack
+    // -------------------------------------------------------------------------
+    async getLineage({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ lineageId: z.string().min(1).max(40) }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid lineageId');
+
+      const [linRows, units, rmaCases] = await Promise.all([
+        rt.db.query<Record<string, unknown>>(
+          'SELECT lineage_id, root_serial, generations, rma_count_365d, lemon_level, escalation_pack_id, updated_at FROM lineage WHERE lineage_id = ? LIMIT 1',
+          [parsed.data.lineageId],
+        ),
+        rt.db.queryLimited<Record<string, unknown>>(
+          'SELECT serial, sku_class, lot_id, state, location_ref, generation, ntf_count, first_install_at, burn_in_started_at FROM serial_unit WHERE lineage_id = ? ORDER BY generation ASC LIMIT ?',
+          [parsed.data.lineageId],
+          100,
+        ),
+        listLineageRmaCasesInWindow(rt.db, parsed.data.lineageId, 0, 100),
+      ]);
+      if (!linRows[0]) throw new HotswapError('E_NOT_FOUND', `Lineage ${parsed.data.lineageId} not found`);
+      return { ok: true, lineage: linRows[0], units, rmaCases };
+    },
+
+    async listRmaCases() {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const cases = await rt.db.queryLimited<Record<string, unknown>>(
+        'SELECT r.rma_id, r.serial, r.lineage_id, r.state, r.fault_axis, r.oem_rma_ref, r.jira_issue_key, r.replacement_serial, r.opened_at, r.updated_at, l.lemon_level, l.generations FROM rma_case r LEFT JOIN lineage l ON l.lineage_id = r.lineage_id ORDER BY r.opened_at DESC LIMIT ?',
+        [],
+        200,
+      );
+      return { ok: true, cases };
+    },
+
+    async rmaTransition({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z
+        .object({
+          rmaId: UlidSchema,
+          event: z.enum([
+            'BENCH_DIAG_PASS',
+            'BENCH_DIAG_FAIL',
+            'CLOSE_NTF',
+            'REQUEST_OEM_RMA',
+            'SHIP_TO_OEM',
+            'RECEIVE_REPLACEMENT',
+            'RESTOCK_REPLACEMENT',
+            'REPLACEMENT_BURN_IN_FAIL',
+            'CLOSE_CREDIT',
+            'CLOSE_SCRAPPED',
+          ]),
+          evidence: z
+            .object({
+              oemRmaRef: z.string().max(64).optional(),
+              replacementSerial: z.string().max(64).optional(),
+              reason: z.string().max(500).optional(),
+              burnInVerdict: z.enum(['PASS', 'FAIL', 'INCONCLUSIVE']).optional(),
+              soakElapsed: z.boolean().optional(),
+            })
+            .optional(),
+          replacementMeta: z
+            .object({
+              lotId: z.string().min(1).max(48),
+              vbiosInt: z.number().int().min(0).optional(),
+              gpuUuid: z.string().max(64).nullable().optional(),
+              targetCageId: z.string().max(32).optional(),
+            })
+            .optional(),
+          clientRequestId: z.string().min(1).max(64).optional(),
+        })
+        .safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid rmaTransition payload', { issues: parsed.error.issues });
+      }
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      return withResolverIdempotency({
+        db: rt.db,
+        actorAaid: stageA.accountId,
+        scope: 'ui:rmaTransition',
+        clientRequestId: parsed.data.clientRequestId,
+        execute: async () => {
+          const res = await transitionRmaCase(
+            {
+              db: rt.db,
+              signer: rt.signer,
+              realtime: rt.realtime,
+              prng: rt.prng,
+              burnInSoakHours: cfg?.burnInSoakHours,
+              burnInAllowedSkips: cfg?.burnInAllowedSkips,
+            },
+            {
+              rmaId: parsed.data.rmaId,
+              event: parsed.data.event as RmaEvent,
+              evidence: parsed.data.evidence,
+              replacementMeta: parsed.data.replacementMeta,
+              actorAaid: stageA.accountId,
+            },
+          );
+          return { ok: true as const, ...res };
+        },
+      });
+    },
+
+    async recordBurnIn({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z
+        .object({
+          serial: z.string().min(1).max(64),
+          rmaId: UlidSchema.nullable().optional(),
+          diagJson: z.record(z.string(), z.unknown()),
+          startedAtMs: z.number().int().min(0),
+          finishedAtMs: z.number().int().min(0).optional(),
+          clientRequestId: z.string().min(1).max(64).optional(),
+        })
+        .safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid recordBurnIn input', { issues: parsed.error.issues });
+      }
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      return withResolverIdempotency({
+        db: rt.db,
+        actorAaid: stageA.accountId,
+        scope: 'ui:recordBurnIn',
+        clientRequestId: parsed.data.clientRequestId,
+        execute: async () => {
+          const res = await recordBurnInResult(
+            {
+              db: rt.db,
+              realtime: rt.realtime,
+              prng: rt.prng,
+              burnInSoakHours: cfg?.burnInSoakHours,
+              burnInAllowedSkips: cfg?.burnInAllowedSkips,
+            },
+            {
+              serial: parsed.data.serial,
+              rmaId: parsed.data.rmaId,
+              diagJson: parsed.data.diagJson,
+              startedAtMs: parsed.data.startedAtMs,
+              finishedAtMs: parsed.data.finishedAtMs,
+              actorAaid: stageA.accountId,
+            },
+          );
+          return { ok: true as const, ...res };
+        },
+      });
+    },
+
+    async getEscalationPack({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const parsed = z
+        .object({
+          lineageId: z.string().min(1).max(40),
+          jiraIssueKey: z.string().min(1).max(32).nullable().optional(),
+        })
+        .safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid lineageId');
+
+      // Read-only lookup permitted under BROWSE_PROJECTS if an escalation pack already exists and no Jira delivery requested;
+      // generating/persisting a new pack or delivering to Jira requires EDIT_ISSUES (M5).
+      if (!parsed.data.jiraIssueKey) {
+        await rt.authz.requireStageA('BROWSE_PROJECTS');
+        const existing = await rt.db.query<Record<string, unknown>>(
+          'SELECT pack_id, lineage_id, lemon_level, sha256, markdown, bundle_json, cover_letter, cover_source, created_at, created_by FROM escalation_pack WHERE lineage_id = ? ORDER BY created_at DESC LIMIT 1',
+          [parsed.data.lineageId],
+        );
+        if (existing[0]) {
+          return {
+            ok: true,
+            packId: String(existing[0].pack_id),
+            lineageId: String(existing[0].lineage_id),
+            lemonLevel: Number(existing[0].lemon_level),
+            sha256: String(existing[0].sha256),
+            markdown: String(existing[0].markdown),
+            bundleJson: String(existing[0].bundle_json),
+            coverLetter: existing[0].cover_letter ? String(existing[0].cover_letter) : null,
+            coverSource: String(existing[0].cover_source),
+            existing: true,
+          };
+        }
+      }
+
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      const res = await generateLemonEscalationPack(
+        {
+          db: rt.db,
+          signer: rt.signer,
+          jiraForDelivery: parsed.data.jiraIssueKey ? rt.jiraAsUser : undefined,
+          realtime: rt.realtime,
+          prng: rt.prng,
+          defaultRemedy: cfg?.rmaDefaultRemedy,
+        },
+        {
+          lineageId: parsed.data.lineageId,
+          actorAaid: stageA.accountId,
+          jiraIssueKey: parsed.data.jiraIssueKey,
+        },
+      );
+      return { ok: true, ...res };
+    },
+
+    // -------------------------------------------------------------------------
+    // Drift Reconciliation & NetBox Bridge
+    // -------------------------------------------------------------------------
+    async startDriftRun({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z
+        .object({
+          netboxSnapshotId: UlidSchema,
+          telemetrySnapshotId: UlidSchema.nullable().optional(),
+        })
+        .safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid startDriftRun input', { issues: parsed.error.issues });
+      }
+      const nowDb = await rt.db.nowDbMs();
+      const jobId = generateUlid({ nowMs: () => nowDb }, rt.prng);
+      const runId = generateUlid({ nowMs: () => nowDb }, rt.prng);
+      const paramsObj = {
+        runId,
+        netboxSnapshotId: parsed.data.netboxSnapshotId,
+        telemetrySnapshotId: parsed.data.telemetrySnapshotId ?? null,
+        actorAaid: stageA.accountId,
+      };
+      const enq = await enqueueJobRow(rt.db, {
+        jobId,
+        jobType: 'DRIFT_RUN',
+        paramsJson: JSON.stringify(paramsObj),
+        createdBy: stageA.accountId,
+        nowDbMs: nowDb,
+      });
+      if (enq.enqueued) {
+        await rt.queue.pushOne({ body: { jobId: enq.jobId, jobType: 'DRIFT_RUN', params: paramsObj } });
+      }
+      return { ok: true, jobId: enq.jobId, coalesced: !enq.enqueued, runId };
+    },
+
+    async getDriftRun({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ runId: UlidSchema.optional() }).safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid runId');
+
+      const allCageIds = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCageIds, 'BROWSE_PROJECTS', 'FILTER');
+
+      const runRows = parsed.data.runId
+        ? await rt.db.query<Record<string, unknown>>(
+            'SELECT run_id, netbox_snapshot_id, telemetry_snapshot_id, status, cursor_path, counts_json, started_at, finished_at, created_by FROM drift_run WHERE run_id = ? LIMIT 1',
+            [parsed.data.runId],
+          )
+        : await rt.db.queryLimited<Record<string, unknown>>(
+            'SELECT run_id, netbox_snapshot_id, telemetry_snapshot_id, status, cursor_path, counts_json, started_at, finished_at, created_by FROM drift_run ORDER BY started_at DESC LIMIT ?',
+            [],
+            1,
+          );
+      const run = runRows[0];
+      if (!run) {
+        return {
+          ok: true,
+          run: null,
+          findings: [],
+          ...(sb.filteredCages.length > 0 ? { filteredCages: sb.filteredCages } : {}),
+        };
+      }
+
+      const rawFindings = await rt.db.queryLimited<Record<string, unknown>>(
+        'SELECT f.finding_id, f.run_id, f.slot_path, f.ledger_sn, f.netbox_sn, f.telemetry_sn, f.t_covered, f.verdict, f.resolution, f.delta_id, f.created_at, s.home_cage_id FROM drift_finding f LEFT JOIN topo_slot s ON s.slot_path = f.slot_path WHERE f.run_id = ? ORDER BY f.slot_path ASC LIMIT ?',
+        [String(run.run_id)],
+        500,
+      );
+      const findings = rawFindings
+        .filter((f) => {
+          const cage = f.home_cage_id ? String(f.home_cage_id) : null;
+          return !cage || sb.permittedCages.has(cage);
+        })
+        .map(({ home_cage_id: _cage, ...rest }) => rest);
+
+      return {
+        ok: true,
+        run,
+        findings,
+        ...(sb.filteredCages.length > 0 ? { filteredCages: sb.filteredCages } : {}),
+      };
+    },
+
+    async approveReconcile({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z
+        .object({
+          findingId: UlidSchema,
+          clientRequestId: z.string().min(1).max(64),
+        })
+        .safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid approveReconcile input');
+
+      const fRows = await rt.db.query<{ slot_path: string }>(
+        'SELECT slot_path FROM drift_finding WHERE finding_id = ? LIMIT 1',
+        [parsed.data.findingId],
+      );
+      if (!fRows[0]) throw new HotswapError('E_NOT_FOUND', `Drift finding ${parsed.data.findingId} not found`);
+      const slot = await getSlotByPath(rt.db, String(fRows[0].slot_path));
+      if (slot) {
+        await rt.authz.checkStageBCages(rt.db, [String(slot.home_cage_id)], 'EDIT_ISSUES', 'REQUIRE_ALL');
+      }
+
+      const res = await approveUnrecordedSwapReconcile(
+        { db: rt.db, signer: rt.signer, realtime: rt.realtime, mcpQueue: rt.mcpQueue, prng: rt.prng },
+        {
+          findingId: parsed.data.findingId,
+          actorAaid: stageA.accountId,
+          hasEditIssues: stageA.permissions.EDIT_ISSUES,
+          clientRequestId: parsed.data.clientRequestId,
+        },
+      );
+      return { ok: true, ...res };
+    },
+
+    async dismissFinding({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z
+        .object({
+          findingId: UlidSchema,
+          reason: z.string().max(500).default(''),
+          clientRequestId: z.string().min(1).max(64).optional(),
+        })
+        .safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid dismissFinding input');
+
+      // Stage-B cage authorization (`04` §5.4, B7)
+      const fRows = await rt.db.query<{ slot_path: string }>(
+        'SELECT slot_path FROM drift_finding WHERE finding_id = ? LIMIT 1',
+        [parsed.data.findingId],
+      );
+      if (!fRows[0]) {
+        throw new HotswapError('E_NOT_FOUND', `Drift finding ${parsed.data.findingId} not found`);
+      }
+      const slot = await getSlotByPath(rt.db, String(fRows[0].slot_path));
+      if (slot) {
+        await rt.authz.checkStageBCages(rt.db, [String(slot.home_cage_id)], 'EDIT_ISSUES', 'REQUIRE_ALL');
+      }
+
+      return withResolverIdempotency({
+        db: rt.db,
+        actorAaid: stageA.accountId,
+        scope: 'ui:dismissFinding',
+        clientRequestId: parsed.data.clientRequestId,
+        execute: async () => {
+          const upd = await rt.db.execute(
+            "UPDATE drift_finding SET resolution = 'DISMISSED' WHERE finding_id = ? AND resolution = 'OPEN'",
+            [parsed.data.findingId],
+          );
+          if (upd.affectedRows !== 1) {
+            throw new HotswapError('E_NOT_FOUND', `Open drift finding ${parsed.data.findingId} not found`);
+          }
+          const nowDb = await rt.db.nowDbMs();
+          await insertAuditLog(rt.db, {
+            auditId: generateUlid({ nowMs: () => nowDb }, rt.prng),
+            actorAaid: stageA.accountId,
+            action: 'DRIFT_FINDING_DISMISSED',
+            subject: parsed.data.findingId,
+            detailsJson: JSON.stringify({ reason: parsed.data.reason }),
+            nowDbMs: nowDb,
+          });
+          return { ok: true as const, findingId: parsed.data.findingId, resolution: 'DISMISSED' as const };
+        },
+      });
+    },
+
+    async getBridgeState({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ issueKey: z.string().min(1).max(32).optional() }).safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid issueKey');
+
+      const allCages = await listSpareCages(rt.db, 200);
+      const sb = await rt.authz.checkStageBCages(
+        rt.db,
+        allCages.map((c) => String(c.cage_id)),
+        'BROWSE_PROJECTS',
+        'FILTER',
+      );
+      const visibleCages = allCages.filter((c) => sb.permittedCages.has(String(c.cage_id)));
+
+      const deltas = parsed.data.issueKey
+        ? await rt.db.queryLimited<Record<string, unknown>>(
+            'SELECT delta_id, cage_id, custody_seq, slot_path, origin, ack_state, reject_reason, runner_id, published_at, acked_at, created_at FROM netbox_delta WHERE jira_issue_key = ? ORDER BY order_key DESC LIMIT ?',
+            [parsed.data.issueKey],
+            200,
+          )
+        : await rt.db.queryLimited<Record<string, unknown>>(
+            "SELECT delta_id, cage_id, custody_seq, slot_path, origin, jira_issue_key, ack_state, reject_reason, runner_id, published_at, acked_at, created_at FROM netbox_delta WHERE ack_state <> 'SUPERSEDED' ORDER BY created_at DESC LIMIT ?",
+            [],
+            200,
+          );
+
+      const jira = new JiraRestClient(rt.jiraAsUser, { maxCalls: 6 });
+      let headerProperty: unknown = null;
+      if (parsed.data.issueKey) {
+        const hdr = await jira.getIssueProperty(parsed.data.issueKey, HEADER_PROP_KEY).catch(() => ({
+          ok: false,
+          value: null,
+        }));
+        headerProperty = hdr.ok ? hdr.value : null;
+      }
+
+      const lastAckRows = await rt.db.query<{ max_acked: number | null }>(
+        'SELECT MAX(acked_at) AS max_acked FROM netbox_delta WHERE acked_at > 0',
+      );
+
+      return {
+        ok: true,
+        jql: 'issue.property[hotswap_dcim].ackState = "PENDING"',
+        cages: visibleCages.map((c) => ({
+          cageId: String(c.cage_id),
+          bridgeIssueKey: c.bridge_issue_key,
+        })),
+        headerProperty,
+        deltas: deltas.filter((d) => sb.permittedCages.has(String(d.cage_id))),
+        lastAckAt: Number(lastAckRows[0]?.max_acked ?? 0) || null,
+      };
+    },
+
+    async syncMailboxNow({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z.object({ issueKey: z.string().min(1).max(32).optional() }).safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid issueKey');
+
+      // Validate explicit issueKey belongs to a configured bridge or wave issue and passes Stage-B (M5)
+      if (parsed.data.issueKey) {
+        const cageMatches = await rt.db.query<{ cage_id: string }>(
+          'SELECT cage_id FROM spare_cage WHERE bridge_issue_key = ? LIMIT 10',
+          [parsed.data.issueKey],
+        );
+        if (cageMatches.length > 0) {
+          await rt.authz.checkStageBCages(
+            rt.db,
+            cageMatches.map((c) => String(c.cage_id)),
+            'EDIT_ISSUES',
+            'REQUIRE_ALL',
+          );
+        } else {
+          const wave = await getWaveByIssueKey(rt.db, parsed.data.issueKey);
+          if (!wave) {
+            throw new HotswapError(
+              'E_NOT_FOUND',
+              `Issue ${parsed.data.issueKey} is not a configured HOTSWAP bridge or wave issue`,
+            );
+          }
+          await rt.authz.checkStageBWave(rt.db, String(wave.wave_id), 'EDIT_ISSUES', 'REQUIRE_ALL');
+        }
+      }
+
+      const res = await pollPropertyMailboxAcks({
+        db: rt.db,
+        jiraAsApp: rt.jiraAsApp,
+        kvs: rt.kvs,
+        realtime: rt.realtime,
+        mcpQueue: rt.mcpQueue,
+        prng: rt.prng,
+        ...(parsed.data.issueKey ? { issueKeys: [parsed.data.issueKey] } : {}),
+        nowMs: rt.nowMs,
+      });
+      return { ok: true, ...res };
+    },
+
+    // -------------------------------------------------------------------------
+    // Custody Verification, Sealed Export, MCP Console, Captain & Events
+    // -------------------------------------------------------------------------
+    async verifyWaveChain({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ waveId: UlidSchema }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid waveId');
+      await rt.authz.checkStageBWave(rt.db, parsed.data.waveId, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+
+      const [cageRows, keys] = await Promise.all([
+        rt.db.queryLimited<{ cage_id: string }>(
+          'SELECT DISTINCT cage_id FROM custody_leg WHERE wave_id = ? ORDER BY cage_id ASC LIMIT ?',
+          [parsed.data.waveId],
+          50,
+        ),
+        listSigningKeys(rt.db, 'CUSTODY'),
+      ]);
+      const pubKeyMap = new Map(keys.map((k) => [String(k.key_id), String(k.public_key_b64)]));
+      const cages = [];
+      let allOk = true;
+
+      for (const r of cageRows) {
+        const cid = String(r.cage_id);
+        const head = await getCageLedgerHead(rt.db, cid);
+        if (!head) {
+          allOk = false;
+          cages.push({ cageId: cid, ok: false, reason: 'head missing' });
+          continue;
+        }
+        const { legs } = await listAllCanonicalLegsForCage(rt.db, cid, head.pruned_through_seq, head.seq);
+        const anchorSeal = head.pruned_seal_id ? await getCustodySeal(rt.db, head.pruned_seal_id) : null;
+        const vRes = verifyCageChain({
+          head: {
+            cageId: head.cage_id,
+            seq: head.seq,
+            headHash: head.head_hash,
+            headIntentId: head.head_intent_id,
+            prunedThroughSeq: head.pruned_through_seq,
+            prunedAnchorHash: head.pruned_anchor_hash,
+            prunedSealId: head.pruned_seal_id,
+            signedRootB64: head.signed_root_b64,
+            sigKeyId: head.sig_key_id,
+          },
+          legs,
+          prunedSeal: anchorSeal,
+          publicKeysById: pubKeyMap,
+          verifyPort: { ed25519Verify: verifyEd25519 },
+        });
+        if (!vRes.ok || vRes.rootSignatureStatus === 'INVALID') allOk = false;
+        cages.push({ cageId: cid, ...vRes });
+      }
+
+      return { ok: true, waveId: parsed.data.waveId, verified: allOk, cages };
+    },
+
+    async exportCustodyBundle({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({ cageId: z.string().min(1).max(32), fromSeq: z.number().int().min(0).optional() })
+        .safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid exportCustodyBundle input');
+      await rt.authz.checkStageBCages(rt.db, [parsed.data.cageId], 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+      const res = await exportSealedCustodyBundle(rt.db, parsed.data);
+      return { ok: true, ...res };
+    },
+
+    /** Executes identical `src/mcp/handlers.ts` code path (`asUser` only, byte-identical `data`, `L-08`). */
+    async mcpConsoleExecute({ payload }: { payload?: unknown }) {
+      const parsed = McpConsoleExecuteInputSchema.safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid MCP console request', {
+          issues: parsed.error.issues,
+        });
+      }
+      const rt = buildRuntime(deps);
+      const fn = MCP_HANDLER_MAP[parsed.data.tool];
+      return fn(parsed.data.input, {
+        db: rt.db,
+        jira: rt.jiraAsUser,
+        kvs: rt.kvs,
+        signer: rt.signer,
+        realtime: rt.realtime,
+        mcpQueue: rt.mcpQueue,
+        prng: rt.prng,
+        nowMs: rt.nowMs,
+        source: 'CONSOLE',
+      });
+    },
+
+    async captainAsk({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ question: z.string().min(1).max(20_000) }).safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid captainAsk question', { issues: parsed.error.issues });
+      }
+      const res = await executeCaptainAsk({
+        db: rt.db,
+        llm: rt.getLlm(),
+        question: parsed.data.question,
+        executeMcpTool: (tool, input) =>
+          MCP_HANDLER_MAP[tool](input, {
+            db: rt.db,
+            jira: rt.jiraAsUser,
+            kvs: rt.kvs,
+            signer: rt.signer,
+            realtime: rt.realtime,
+            mcpQueue: rt.mcpQueue,
+            prng: rt.prng,
+            nowMs: rt.nowMs,
+            source: 'CONSOLE',
+          }),
+      });
+      return { ok: true, ...res };
+    },
+
+    async getEventsSince({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          sinceMs: z.number().int().min(0).optional(),
+          eventId: UlidSchema.optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid getEventsSince input');
+
+      let sinceMs = parsed.data.sinceMs ?? 0;
+      if (parsed.data.eventId && sinceMs === 0) {
+        const refRow = await rt.db.query<{ created_at: number }>(
+          'SELECT created_at FROM ui_event WHERE event_id = ? LIMIT 1',
+          [parsed.data.eventId],
+        );
+        if (refRow[0]) {
+          // 5 s overlap window per `05` §6.11
+          sinceMs = Math.max(0, Number(refRow[0].created_at) - 5_000);
+        }
+      }
+      const events = await listUiEventsSince(rt.db, sinceMs, 200);
+      return {
+        ok: true,
+        events: events.map((e) => ({
+          v: 1 as const,
+          eventId: String(e.event_id),
+          type: e.type,
+          refs: JSON.parse(String(e.refs_json || '{}')) as Record<string, unknown>,
+          at: Number(e.created_at),
+        })),
+      };
+    },
+
+    async getJob({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z.object({ jobId: UlidSchema }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid jobId');
+      const rows = await rt.db.query<Record<string, unknown>>(
+        'SELECT job_id, job_type, status, progress_ppm, sql_ms_total, attempts, last_error, created_by, created_at, updated_at FROM job WHERE job_id = ? LIMIT 1',
+        [parsed.data.jobId],
+      );
+      if (!rows[0]) throw new HotswapError('E_NOT_FOUND', `Job ${parsed.data.jobId} not found`);
+      return { ok: true, job: rows[0] };
+    },
+
+    // -------------------------------------------------------------------------
+    // Admin Setup Wizard, Keys, Probes, Seeder, Cleanup & Maintenance
+    // -------------------------------------------------------------------------
+    async seedDemo({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = SeedDemoInputSchema.safeParse(payload ?? {});
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid seedDemo input', { issues: parsed.error.issues });
+      }
+      const cfg = await getAppConfigV1(rt.kvs);
+      if (!cfg?.opsProjectKey) {
+        throw new HotswapError('E_NOT_CONFIGURED', 'Configure opsProjectKey in Step 1 before seeding');
+      }
+      const nowDb = await rt.db.nowDbMs();
+      const jobId = generateUlid({ nowMs: () => nowDb }, rt.prng);
+      const paramsObj = {
+        seed: parsed.data.seed,
+        profile: parsed.data.profile,
+        opsProjectKey: cfg.opsProjectKey,
+        actorAaid: admin.accountId,
+      };
+      const enq = await enqueueJobRow(rt.db, {
+        jobId,
+        jobType: 'SEED_DEMO',
+        coalesceKey: 'seed-demo',
+        paramsJson: JSON.stringify(paramsObj),
+        createdBy: admin.accountId,
+        nowDbMs: nowDb,
+        resolveExistingOnCoalesce: true,
+      });
+      if (enq.enqueued) {
+        await rt.queue.pushOne({ body: { jobId: enq.jobId, jobType: 'SEED_DEMO', params: paramsObj } });
+      }
+      return { ok: true, jobId: enq.jobId, coalesced: !enq.enqueued };
+    },
+
+    async cleanupDemo({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = z.object({ batchId: UlidSchema.optional() }).safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid batchId');
+
+      let batchId = parsed.data.batchId;
+      if (!batchId) {
+        const rows = await rt.db.query<{ batch_id: string }>(
+          "SELECT batch_id FROM demo_batch WHERE status IN ('SEEDING', 'ACTIVE') ORDER BY created_at DESC LIMIT 1",
+        );
+        batchId = rows[0]?.batch_id ? String(rows[0].batch_id) : undefined;
+      }
+      if (!batchId) throw new HotswapError('E_NOT_FOUND', 'No active demo batch found to clean up');
+
+      const nowDb = await rt.db.nowDbMs();
+      const jobId = generateUlid({ nowMs: () => nowDb }, rt.prng);
+      const paramsObj = { batchId, actorAaid: admin.accountId };
+      const enq = await enqueueJobRow(rt.db, {
+        jobId,
+        jobType: 'CLEANUP_DEMO',
+        coalesceKey: `cleanup:${batchId}`,
+        paramsJson: JSON.stringify(paramsObj),
+        createdBy: admin.accountId,
+        nowDbMs: nowDb,
+        resolveExistingOnCoalesce: true,
+      });
+      if (enq.enqueued) {
+        await rt.queue.pushOne({ body: { jobId: enq.jobId, jobType: 'CLEANUP_DEMO', params: paramsObj } });
+      }
+      return { ok: true, jobId: enq.jobId, coalesced: !enq.enqueued, batchId };
+    },
+
+    async 'admin.getSetup'() {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireAdmin();
+
+      const [cfg, cages, custodyKeys, bridgeKeys, heartbeat, ingestUrl, ackUrl, findings] = await Promise.all([
+        getAppConfigV1(rt.kvs).catch(() => null),
+        listSpareCages(rt.db, 200),
+        listSigningKeys(rt.db, 'CUSTODY'),
+        listSigningKeys(rt.db, 'BRIDGE'),
+        getValidatorHeartbeat(rt.db),
+        rt.getWebTriggerUrl('telemetry-ingest-wt'),
+        rt.getWebTriggerUrl('netbox-ack-wt'),
+        rt.db.queryLimited<Record<string, unknown>>(
+          "SELECT finding_id, kind, subject_ref, severity, status, details_json, detected_at FROM integrity_finding WHERE status = 'OPEN' ORDER BY detected_at DESC LIMIT ?",
+          [],
+          100,
+        ),
+      ]);
+
+      // NEVER return secret material (`06` §7.2): only key IDs, public keys, and metadata!
+      return {
+        ok: true,
+        config: cfg ?? AppConfigV1Schema.parse({}),
+        cages,
+        publicKeys: {
+          custody: custodyKeys,
+          bridge: bridgeKeys,
+        },
+        webtriggerUrls: {
+          telemetryIngest: ingestUrl,
+          netboxAck: ackUrl,
+        },
+        validatorHeartbeat: heartbeat,
+        openIntegrityFindings: findings,
+      };
+    },
+
+    async saveSetup({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = SaveSetupInputSchema.safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid setup configuration', { issues: parsed.error.issues });
+      }
+      const next = await saveAppConfigV1(rt.kvs, parsed.data);
+      const nowDb = await rt.db.nowDbMs();
+      await insertAuditLog(rt.db, {
+        auditId: generateUlid({ nowMs: () => nowDb }, rt.prng),
+        actorAaid: admin.accountId,
+        action: 'ADMIN_SETUP_SAVED',
+        subject: next.opsProjectKey ?? 'config:v1',
+        detailsJson: JSON.stringify({ updatedKeys: Object.keys(parsed.data) }),
+        nowDbMs: nowDb,
+      });
+      return { ok: true, config: next };
+    },
+
+    async saveCages({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = SaveCagesInputSchema.safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid cages configuration', { issues: parsed.error.issues });
+      }
+      for (const c of parsed.data.cages) {
+        await upsertSpareCage(rt.db, {
+          cage_id: c.cageId,
+          site_code: c.siteCode,
+          hall: c.hall,
+          project_key: c.projectKey,
+          tech_cap_swaps: c.techCapSwaps,
+          labor_cents: c.laborCents,
+          remote_hands_aaids: JSON.stringify(c.remoteHandsAaids),
+          bridge_issue_key: c.bridgeIssueKey ?? null,
+          demo_batch_id: null,
+        });
+      }
+      const nowDb = await rt.db.nowDbMs();
+      await insertAuditLog(rt.db, {
+        auditId: generateUlid({ nowMs: () => nowDb }, rt.prng),
+        actorAaid: admin.accountId,
+        action: 'ADMIN_CAGES_SAVED',
+        subject: `${parsed.data.cages.length}_cages`,
+        detailsJson: JSON.stringify({ cageIds: parsed.data.cages.map((c) => c.cageId) }),
+        nowDbMs: nowDb,
+      });
+      return { ok: true, saved: parsed.data.cages.length };
+    },
+
+    async createBridgeIssue({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = AdminCreateBridgeIssueInputSchema.safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid createBridgeIssue input');
+      const res = await createCageBridgeIssue(
+        { db: rt.db, kvs: rt.kvs, jiraAsUser: rt.jiraAsUser, prng: rt.prng },
+        { cageId: parsed.data.cageId, actorAaid: admin.accountId },
+      );
+      return { ok: true, ...res };
+    },
+
+    async bindBridgeIssue({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = AdminBindBridgeIssueInputSchema.safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid bindBridgeIssue input');
+      const res = await bindExistingBridgeIssue(
+        { db: rt.db, kvs: rt.kvs, jiraAsUser: rt.jiraAsUser, prng: rt.prng },
+        { cageId: parsed.data.cageId, issueKey: parsed.data.issueKey, actorAaid: admin.accountId },
+      );
+      return { ok: true, ...res };
+    },
+
+    async rotateHmac() {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const res = await adminRotateHmacKey(
+        { db: rt.db, kvs: rt.kvs, prng: rt.prng },
+        { actorAaid: admin.accountId },
+      );
+      return { ok: true, ...res };
+    },
+
+    async rotateSigningKey({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = z.object({ purpose: z.enum(['CUSTODY', 'BRIDGE']) }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'purpose must be CUSTODY or BRIDGE');
+      const res = await adminRotateSigningKey(
+        { db: rt.db, kvs: rt.kvs, prng: rt.prng },
+        { purpose: parsed.data.purpose, actorAaid: admin.accountId },
+      );
+      return { ok: true, ...res };
+    },
+
+    async probeCapabilities() {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireAdmin();
+      const jira = new JiraRestClient(rt.jiraAsUser, { maxCalls: 6 });
+      const [desksRes, assetsRes, llmModel] = await Promise.all([
+        jira.getServiceDesks().catch(() => ({ ok: false, status: 500, desks: [] })),
+        jira.probeAssetsWorkspaces().catch(() => ({ available: false, workspaceIds: [], status: 500 })),
+        rt.getLlm()?.resolveModel().catch(() => null) ?? Promise.resolve(null),
+      ]);
+      const caps = {
+        probedAt: rt.nowMs(),
+        jsmAvailable: desksRes.ok && desksRes.desks.length > 0,
+        serviceDesks: desksRes.desks,
+        assetsAvailable: assetsRes.available,
+        assetsWorkspaceIds: assetsRes.workspaceIds,
+        llmAvailable: Boolean(llmModel),
+        llmModel,
+      };
+      await rt.kvs.set(CAPABILITY_PROBE_CACHE_KEY, caps).catch(() => undefined);
+      await saveAppConfigV1(rt.kvs, {
+        jsmAvailable: caps.jsmAvailable,
+        ...(caps.assetsWorkspaceIds[0] ? { assetsWorkspaceId: caps.assetsWorkspaceIds[0] } : {}),
+      }).catch(() => undefined);
+      return { ok: true, capabilities: caps };
+    },
+
+    async probeValidatorLive() {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const res = await probeValidatorLive(
+        { db: rt.db, kvs: rt.kvs, jiraAsUser: rt.jiraAsUser, prng: rt.prng },
+        { actorAaid: admin.accountId },
+      );
+      return { ok: true, ...res };
+    },
+
+    async getValidatorHeartbeat() {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const heartbeat = await getValidatorHeartbeat(rt.db);
+      return { ok: true, heartbeat };
+    },
+
+    async runDetectiveNow({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireAdmin();
+      const parsed = z.object({ fullSweep: z.boolean().optional() }).safeParse(payload ?? {});
+      const report = await runDetectiveSweep({
+        db: rt.db,
+        jiraAsApp: rt.jiraAsApp,
+        kvs: rt.kvs,
+        signer: rt.signer,
+        realtime: rt.realtime,
+        prng: rt.prng,
+        nowMs: rt.nowMs,
+        fullSweep: parsed.success ? parsed.data.fullSweep : false,
+      });
+      return report;
+    },
+
+    async createEpochSeal({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireAdmin();
+      const parsed = z.object({ cageId: z.string().min(1).max(32) }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid cageId');
+      const seal = await createEpochSealForCage(rt.db, rt.signer, {
+        cageId: parsed.data.cageId,
+        prng: rt.prng,
+      });
+      return { ok: true, seal };
+    },
+
+    async pruneCustody({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = z
+        .object({
+          cageId: z.string().min(1).max(32),
+          toSeq: z.number().int().min(1),
+          adminExplicit: z.boolean().default(true),
+        })
+        .safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid pruneCustody input');
+      const nowDb = await rt.db.nowDbMs();
+      const jobId = generateUlid({ nowMs: () => nowDb }, rt.prng);
+      const paramsObj = {
+        cageId: parsed.data.cageId,
+        toSeq: parsed.data.toSeq,
+        adminExplicit: parsed.data.adminExplicit,
+        actorAaid: admin.accountId,
+      };
+      const enq = await enqueueJobRow(rt.db, {
+        jobId,
+        jobType: 'PRUNE_CUSTODY',
+        coalesceKey: `prune:${parsed.data.cageId}`,
+        paramsJson: JSON.stringify(paramsObj),
+        createdBy: admin.accountId,
+        nowDbMs: nowDb,
+        resolveExistingOnCoalesce: true,
+      });
+      if (enq.enqueued) {
+        await rt.queue.pushOne({ body: { jobId: enq.jobId, jobType: 'PRUNE_CUSTODY', params: paramsObj } });
+      }
+      return { ok: true, jobId: enq.jobId, coalesced: !enq.enqueued };
+    },
+
+    async resolveIntegrityFinding({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = z.object({ findingId: UlidSchema }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid findingId');
+      const resolved = await resolveIntegrityFinding(rt.db, parsed.data.findingId, admin.accountId);
+      if (!resolved) throw new HotswapError('E_NOT_FOUND', `Open integrity finding ${parsed.data.findingId} not found`);
+      return { ok: true, findingId: parsed.data.findingId, resolved: true };
+    },
+
+    // Kept for live Spike-0 verification & quick smoke config (admin-only)
+    async probeSpike0({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireAdmin();
+      const raw = (payload ?? {}) as { probeId?: string };
+      const probeId =
+        typeof raw.probeId === 'string' && raw.probeId.length > 0
+          ? raw.probeId.slice(0, 32)
+          : `s0-${rt.nowMs()}`;
+      const gates = await runSpike0Probes(rt.jiraAsUser, probeId);
+      return { ok: gates.every((g) => g.ok), probeId, gates };
+    },
+
+    async saveQuickOpsConfig({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireAdmin();
+      const raw = (payload ?? {}) as { opsProjectKey?: string };
+      const opsProjectKey =
+        typeof raw.opsProjectKey === 'string' ? raw.opsProjectKey.trim().toUpperCase() : '';
+      if (!/^[A-Z][A-Z0-9_]{1,15}$/.test(opsProjectKey)) {
+        throw new HotswapError('E_VALIDATION', 'opsProjectKey must be a valid Jira project key (e.g. ITO)');
+      }
+      await saveAppConfigV1(rt.kvs, { opsProjectKey });
+      return { ok: true, opsProjectKey };
+    },
+  };
+}
 
 const resolver = new Resolver();
+const liveHandlers = createMainResolverHandlers();
 
-resolver.define('getBootstrap', async () => {
-  const cfg = (await kvs.get('config:v1')) as Record<string, unknown> | undefined;
-  return {
-    ok: true,
-    stage: 'WP-01',
-    configured: Boolean(cfg?.opsProjectKey),
-    opsProjectKey: cfg?.opsProjectKey ?? null,
-  };
-});
-
-resolver.define('probeSpike0', async ({ payload }) => {
-  const raw = (payload ?? {}) as { probeId?: string };
-  const probeId =
-    typeof raw.probeId === 'string' && raw.probeId.length > 0
-      ? raw.probeId.slice(0, 32)
-      : `s0-${Date.now()}`;
-  const jira = createAsUserJiraPort();
-  const gates = await runSpike0Probes(jira, probeId);
-  return { ok: gates.every((g) => g.ok), probeId, gates };
-});
-
-/** Admin-only quick setup for Spike-0 live verification (sets `config:v1.opsProjectKey`). */
-resolver.define('saveQuickOpsConfig', async ({ payload }) => {
-  const raw = (payload ?? {}) as { opsProjectKey?: string };
-  const opsProjectKey = typeof raw.opsProjectKey === 'string' ? raw.opsProjectKey.trim().toUpperCase() : '';
-  if (!/^[A-Z][A-Z0-9_]{1,15}$/.test(opsProjectKey)) {
-    throw new HotswapError('E_VALIDATION', 'opsProjectKey must be a valid Jira project key (e.g. ITO)');
-  }
-  const jira = createAsUserJiraPort();
-  const permRes = await jira.requestJira(route`/rest/api/3/mypermissions?permissions=ADMINISTER`);
-  if (!permRes.ok) {
-    throw new HotswapError('E_AUTHZ_CHECK_FAILED', `ADMINISTER check failed (${permRes.status})`);
-  }
-  const permJson = (await permRes.json()) as {
-    permissions?: Record<string, { havePermission?: boolean }>;
-  };
-  if (!permJson.permissions?.ADMINISTER?.havePermission) {
-    throw new HotswapError('E_AUTHZ_FORBIDDEN', 'Jira ADMINISTER permission is required to save setup config');
-  }
-  const existing = ((await kvs.get('config:v1')) as Record<string, unknown> | undefined) ?? {};
-  const next = { ...existing, opsProjectKey, updatedAt: Date.now() };
-  await kvs.set('config:v1', next);
-  return { ok: true, opsProjectKey };
-});
-
-resolver.define('getValidatorHeartbeat', async () => {
-  const res = await sql
-    .prepare<{ cfg_value: string; updated_at: number }>(
-      'SELECT cfg_value, updated_at FROM app_config WHERE cfg_key = ? LIMIT 1',
-    )
-    .bindParams('validator.lastSeen')
-    .execute();
-  const row = res.rows[0];
-  return {
-    ok: true,
-    heartbeat: row ? (JSON.parse(row.cfg_value) as Record<string, unknown>) : null,
-    updatedAt: row?.updated_at ?? null,
-  };
-});
-
-/** Executes identical `src/mcp/handlers.ts` code path (`asUser` only, `04` §5.11). */
-resolver.define('mcpConsoleExecute', async ({ payload }) => {
-  const parsed = McpConsoleExecuteInputSchema.safeParse(payload);
-  if (!parsed.success) {
-    throw new HotswapError('E_VALIDATION', 'Invalid MCP console request', {
-      issues: parsed.error.issues,
-    });
-  }
-  const fn = MCP_HANDLER_MAP[parsed.data.tool];
-  return fn(parsed.data.input);
-});
+for (const [name, fn] of Object.entries(liveHandlers)) {
+  resolver.define(name, async (req) => fn({ payload: req.payload }));
+}
 
 export const handler = resolver.getDefinitions();
