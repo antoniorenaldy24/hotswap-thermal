@@ -28,9 +28,9 @@ const ID_RES: readonly RegExp[] = [
   /\b[0-9a-f]{4,8}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]\b/gi, // PCI_BUS_RE (4-hex & 8-hex)
   /\b01[0-9A-HJKMNP-TV-Z]{24}\b/gi, // ULID (Crockford base32 starting with 01)
   /\bXID[ :]?\d{1,3}\b/gi, // XID code references
-  /\b[A-Z][A-Z0-9]{1,9}-\d{1,8}\b/g, // ISSUE_KEY_RE (e.g. OPS-1234, ITO-42)
-  /\b(?:DEMO|SN|GPU|LOT|RMA|SPC)-[A-Z0-9_-]{1,60}\b/gi, // Domain serials / lots / cages (incl. digitless SPC-Z)
-  /\b[A-Z0-9]{3,12}-[A-Z0-9]{2,16}(?:-[A-Z0-9]{2,16})*\b/g, // General hyphenated serial / SKU identifiers
+  /\b(?:DEMO|SN|GPU|LOT|RMA|SPC)-[A-Z0-9_-]{1,60}\b/gi, // Domain serials / lots / cages (MUST precede ISSUE_KEY_RE so DEMO-H100-00123 isn't split into H100-00123)
+  /(?<![A-Za-z0-9-])[A-Za-z][A-Za-z0-9]{1,9}-\d{1,8}(?![A-Za-z0-9-])/g, // ISSUE_KEY_RE (case-insensitive to block lowercase bypass like ops-8, B11)
+  /(?<![A-Za-z0-9-])[A-Za-z0-9]{3,12}-[A-Za-z0-9]{2,16}(?:-[A-Za-z0-9]{2,16})*(?![A-Za-z0-9-])/g, // General hyphenated serial / SKU identifiers (case-insensitive for digit-bearing serials, B11)
 ];
 
 const STEP_REF = /\bstep\s+(\d{1,2})\b/gi;
@@ -201,9 +201,11 @@ export function verifyLlmGrounding(text: string, facts: FactSheetV1): GroundingV
       const token = m[0];
       const norm = normalizeIdToken(token);
       if (!allowedIds.has(norm)) {
-        // Ignore pure English hyphenated words with no digits ONLY on the generic fallback regex;
-        // domain-prefixed identifiers (`SPC-Z`, `LOT-AB`) and specific patterns MUST always be grounded!
-        if (!isGenericFallbackRe || /\d/.test(token) || DOMAIN_PREFIX_RE.test(token)) {
+        // Ignore pure English hyphenated words with no digits (and plain number-unit compounds like `365-day`
+        // whose number is verified in Step 4) ONLY on the generic fallback regex;
+        // domain-prefixed identifiers (`SPC-Z`, `LOT-AB`) and specific patterns (`ops-8`, `OPS-1234`) MUST always be grounded!
+        const isPlainNumberUnit = /^\d+-[a-z]+$/i.test(token);
+        if (!isGenericFallbackRe || (!isPlainNumberUnit && (/\d/.test(token) || DOMAIN_PREFIX_RE.test(token)))) {
           ungroundedIds.push(token);
         }
       } else {

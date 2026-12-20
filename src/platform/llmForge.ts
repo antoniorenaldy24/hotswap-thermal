@@ -1,13 +1,22 @@
 /**
- * Live `@forge/llm` SDK runtime binding (isolated because `@forge/llm` initializes Forge runtime eagerly on import).
+ * Live `@forge/llm` SDK runtime binding (lazy-loaded because `@forge/llm` initializes Forge runtime eagerly on import).
  */
-import { chat, list as listModels } from '@forge/llm';
 import type { KvsPort } from './kvs';
 import { DEFAULT_LLM_MAX_TOKENS, LlmAdapter, type LlmSdkPort } from './llm';
+
+let forgeLlmModulePromise: Promise<typeof import('@forge/llm')> | null = null;
+
+function loadForgeLlm(): Promise<typeof import('@forge/llm')> {
+  if (!forgeLlmModulePromise) {
+    forgeLlmModulePromise = import(/* webpackMode: "eager" */ '@forge/llm');
+  }
+  return forgeLlmModulePromise;
+}
 
 export function createForgeLlmSdkPort(): LlmSdkPort {
   return {
     async list() {
+      const { list: listModels } = await loadForgeLlm();
       const res = await listModels();
       return {
         models: (res.models ?? []).map((m) => ({
@@ -18,6 +27,7 @@ export function createForgeLlmSdkPort(): LlmSdkPort {
       };
     },
     async chat(req) {
+      const { chat } = await loadForgeLlm();
       const resp = await chat({
         model: req.model,
         temperature: req.temperature ?? 0,

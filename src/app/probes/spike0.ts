@@ -1,6 +1,5 @@
 import { migrationRunner, sql, type UpdateQueryResponse } from '@forge/sql';
 import { kvs } from '@forge/kvs';
-import { chat, list as listLlmModels } from '@forge/llm';
 import { publish } from '@forge/realtime';
 import { webTrigger } from '@forge/api';
 import { REALTIME_CHANNEL_FLEET } from '../../contracts';
@@ -142,6 +141,7 @@ export async function runSpike0Probes(
   // S0-G10: @forge/llm list() + 1-line deterministic chat() verification
   results.push(
     await runProbe('S0-G10:llm', async () => {
+      const { chat, list: listLlmModels } = await import(/* webpackMode: "eager" */ '@forge/llm');
       const modelList = await listLlmModels();
       const models = modelList.models ?? [];
       const active = models.filter((m) => m.status === 'active');

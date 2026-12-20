@@ -8,9 +8,12 @@ import { canonicalizeJson } from '../../core/jcs';
 import { sha256Hex } from '../../core/ports';
 import type { DbClient } from '../../db/client';
 import { getLlmCache, putLlmCache } from '../../db/securityRepo';
+import type { KvsPort } from '../../platform/kvs';
 import type { LlmAdapter } from '../../platform/llm';
 import { verifyLlmGrounding } from './grounding';
 import { renderDeterministicTemplate } from './templates';
+
+export const LLM_DRAFT_FACTS_KVS_PREFIX = 'llm:draft:facts:';
 
 export const NARRATION_SYSTEM_PROMPT =
   'You are a technical writer. Use only facts in FACTS. Do not compute or infer new numbers. Output Markdown sections: Summary, Steps, Safety, References. Number only the Steps list.';
@@ -28,6 +31,20 @@ export interface NarrationOutput {
 export function computeFactSheetDigest(facts: FactSheetV1): string {
   const valid = FactSheetV1Schema.parse(facts);
   return sha256Hex(canonicalizeJson(valid));
+}
+
+/**
+ * Persists a validated facts-only `FactSheetV1` in KVS keyed by its digest so `LLM_DRAFT` queue payloads
+ * stay strictly ID-only `{ factDigest, kind }` (`04` §5.5 item 7).
+ */
+export async function stageLlmDraftFacts(
+  kvs: KvsPort,
+  rawFacts: FactSheetV1,
+): Promise<{ factDigest: string; kind: FactSheetV1['kind'] }> {
+  const facts = FactSheetV1Schema.parse(rawFacts);
+  const factDigest = sha256Hex(canonicalizeJson(facts));
+  await kvs.set(`${LLM_DRAFT_FACTS_KVS_PREFIX}${factDigest}`, facts);
+  return { factDigest, kind: facts.kind };
 }
 
 export async function generateGroundedNarration(
