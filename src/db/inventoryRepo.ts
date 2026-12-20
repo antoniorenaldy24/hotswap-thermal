@@ -198,6 +198,13 @@ export async function listLotHealths(
       limit,
     );
   }
+  if (filter?.lotId) {
+    return db.queryLimited<LotHealthRow>(
+      'SELECT sku_class, lot_id, n_eff, k_fail, p_mean_ppm, p_lo_ppm, p_hi_ppm, status, computed_at, override_by, override_reason, demo_batch_id FROM lot_health WHERE lot_id = ? ORDER BY sku_class ASC, lot_id ASC LIMIT ?',
+      [filter.lotId],
+      limit,
+    );
+  }
   return db.queryLimited<LotHealthRow>(
     'SELECT sku_class, lot_id, n_eff, k_fail, p_mean_ppm, p_lo_ppm, p_hi_ppm, status, computed_at, override_by, override_reason, demo_batch_id FROM lot_health ORDER BY sku_class ASC, lot_id ASC LIMIT ?',
     [],

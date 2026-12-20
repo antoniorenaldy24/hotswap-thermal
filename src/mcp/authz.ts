@@ -1,81 +1,41 @@
-import { kvs } from '@forge/kvs';
+/**
+ * MCP Authorization Entry (`04_INTEGRATIONS_MCP_AGENT_LLM_NETBOX.md` §5.4, INV-02).
+ *
+ * Delegates strictly to the shared `asUser()`-only `AuthzSession` in `src/app/authz/authzService.ts`.
+ * Stage-A executes BEFORE any Forge SQL query; Stage-B derives `waveCages(W)` / cage project sets
+ * via single-call `/rest/api/3/permissions/project`. Zero `asApp` reachability.
+ */
 import {
-  HotswapError,
-  type AuthzCheckRecord,
-} from '../contracts/index';
-import { route, type AsUserJiraPort } from '../platform/jira/asUserPort';
+  AuthzSession,
+  type StageAContext,
+  type StageAPermission,
+  type StageBResult,
+} from '../app/authz/authzService';
+import { createForgeKvsPort, type KvsPort } from '../platform/kvs';
+import type { AsUserJiraPort } from '../platform/jira/asUserPort';
 
-export type RequiredStageAPermission = 'BROWSE_PROJECTS' | 'EDIT_ISSUES';
+export { AuthzSession };
+export type { StageAContext, StageAPermission, StageBResult };
+export type RequiredStageAPermission = StageAPermission;
+export type StageAAuthzContext = StageAContext;
 
-export interface StageAAuthzContext {
-  accountId: string;
-  opsProjectKey: string;
-  checks: AuthzCheckRecord[];
-}
-
-interface ConfigV1 {
-  opsProjectKey?: string;
+export function createMcpAuthzSession(
+  jira: AsUserJiraPort,
+  kvs: KvsPort = createForgeKvsPort(),
+  nowMs: () => number = () => Date.now(),
+): AuthzSession {
+  return new AuthzSession(jira, kvs, nowMs);
 }
 
 /**
- * Stage-A `asUser()` authorization (`04` §5.4, INV-02).
- * MUST execute BEFORE any Forge SQL query on every `rovo:mcp` and `rovo:agent` call.
+ * Convenience single-call Stage-A guard (`04` §5.4, INV-02).
  */
 export async function runStageAAuthz(
   jira: AsUserJiraPort,
-  requiredPerm: RequiredStageAPermission,
-): Promise<StageAAuthzContext> {
-  const cfg = (await kvs.get('config:v1')) as ConfigV1 | undefined;
-  const opsProjectKey = cfg?.opsProjectKey;
-  if (!opsProjectKey) {
-    throw new HotswapError(
-      'E_NOT_CONFIGURED',
-      'HOTSWAP-THERMAL is not configured yet. Complete Step 1 of HOTSWAP-THERMAL Setup (ops project key).',
-    );
-  }
-
-  const t0 = Date.now();
-  const permRes = await jira.requestJira(
-    route`/rest/api/3/mypermissions?projectKey=${opsProjectKey}&permissions=BROWSE_PROJECTS,EDIT_ISSUES`,
-  );
-  const permMs = Math.max(0, Date.now() - t0);
-
-  if (!permRes.ok) {
-    throw new HotswapError(
-      'E_AUTHZ_CHECK_FAILED',
-      `Jira mypermissions check failed with status ${permRes.status}`,
-      { status: permRes.status, project: opsProjectKey },
-    );
-  }
-
-  const permJson = (await permRes.json()) as {
-    permissions?: Record<string, { havePermission?: boolean }>;
-  };
-  const granted = Boolean(permJson.permissions?.[requiredPerm]?.havePermission);
-  const checks: AuthzCheckRecord[] = [
-    { project: opsProjectKey, permission: requiredPerm, ok: granted, ms: permMs },
-  ];
-
-  if (!granted) {
-    throw new HotswapError(
-      'E_AUTHZ_FORBIDDEN',
-      `Missing ${requiredPerm} on configured ops project ${opsProjectKey}`,
-      { project: opsProjectKey, permission: requiredPerm },
-    );
-  }
-
-  const meRes = await jira.requestJira(route`/rest/api/3/myself`);
-  if (!meRes.ok) {
-    throw new HotswapError('E_AUTHZ_CHECK_FAILED', `Jira /myself check failed (${meRes.status})`);
-  }
-  const meJson = (await meRes.json()) as { accountId?: string };
-  if (!meJson.accountId) {
-    throw new HotswapError('E_AUTHZ_CHECK_FAILED', 'Jira /myself response missing accountId');
-  }
-
-  return {
-    accountId: meJson.accountId,
-    opsProjectKey,
-    checks,
-  };
+  requiredPerm: StageAPermission,
+  kvs: KvsPort = createForgeKvsPort(),
+  nowMs: () => number = () => Date.now(),
+): Promise<StageAContext> {
+  const session = createMcpAuthzSession(jira, kvs, nowMs);
+  return session.requireStageA(requiredPerm);
 }

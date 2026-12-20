@@ -1,30 +1,65 @@
-import crypto from 'node:crypto';
-import { generateUlid } from '../core/ulid';
+/**
+ * MCP Dependency Composition Root (`04` §5.5 item 6, INV-02).
+ *
+ * CRITICAL SECURITY INVARIANT (`no-asapp-in-mcp` + `mcp-closure-report`):
+ * - Accepts ONLY branded `AsUserJiraPort` (NEVER `asAppPort.ts`).
+ * - Background enqueueing goes EXCLUSIVELY through audited `src/app/jobs/enqueueFromMcp.ts`
+ *   (NEVER imports `@forge/events` or `src/platform/queue.ts`).
+ */
+import { generateUlid, type PrngPort } from '../core/ulid';
+import { DbClient } from '../db/client';
+import { enqueueFromMcp, type McpQueuePushLike } from '../app/jobs/enqueueFromMcp';
+import { createCryptoPrngPort } from '../platform/crypto';
 import { createAsUserJiraPort, type AsUserJiraPort } from '../platform/jira/asUserPort';
-import { enqueueFromMcp } from '../app/jobs/enqueueFromMcp';
+import {
+  createForgeKvsPort,
+  createKvsSigner,
+  type KvsPort,
+  type KvsSignerPort,
+} from '../platform/kvs';
+import {
+  createForgeRealtimeTransport,
+  RealtimePublisher,
+  type RealtimePublisherPort,
+} from '../platform/realtime';
+
+export const MCP_LAST_INVOKED_KVS_KEY = 'mcp:lastInvokedAt:v1';
 
 export interface McpRuntimeDeps {
+  db: DbClient;
   jira: AsUserJiraPort;
+  kvs: KvsPort;
+  signer: KvsSignerPort;
+  realtime: RealtimePublisherPort;
   enqueueFromMcp: typeof enqueueFromMcp;
+  mcpQueue?: McpQueuePushLike;
+  prng: PrngPort;
   nowMs: () => number;
   newRequestId: () => string;
+  /** Distinguishes external MCP/Rovo calls from in-app MCP Console calls (`05` §6.8 capability banner). */
+  source: 'MCP' | 'CONSOLE';
 }
 
-/**
- * MCP dependency composition root (`04` §5.5 item 6, INV-02).
- * Accepts ONLY `AsUserJiraPort` and audited `enqueueFromMcp`. Zero `asApp` reachability.
- */
 export function composeMcpDeps(overrides?: Partial<McpRuntimeDeps>): McpRuntimeDeps {
   const nowMs = overrides?.nowMs ?? (() => Date.now());
-  const prng = {
-    nextU32(): number {
-      return crypto.randomBytes(4).readUInt32BE(0);
-    },
-  };
+  const prng = overrides?.prng ?? createCryptoPrngPort();
+  const kvs = overrides?.kvs ?? createForgeKvsPort();
+  const db = overrides?.db ?? new DbClient({ clock: { nowMs } });
+  const signer = overrides?.signer ?? createKvsSigner(kvs);
+  const realtime =
+    overrides?.realtime ?? new RealtimePublisher(createForgeRealtimeTransport(), nowMs);
+
   return {
+    db,
     jira: overrides?.jira ?? createAsUserJiraPort(),
+    kvs,
+    signer,
+    realtime,
     enqueueFromMcp: overrides?.enqueueFromMcp ?? enqueueFromMcp,
+    ...(overrides?.mcpQueue ? { mcpQueue: overrides.mcpQueue } : {}),
+    prng,
     nowMs,
     newRequestId: overrides?.newRequestId ?? (() => generateUlid({ nowMs }, prng)),
+    source: overrides?.source ?? 'MCP',
   };
 }

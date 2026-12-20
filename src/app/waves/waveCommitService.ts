@@ -37,6 +37,7 @@ import {
   getWaveById,
   insertSwapAssignment,
   loadVerifiedWaveCertJson,
+  queryLatestOpenAssignments,
   unconsumeRetryPlanAtomic,
   type RetryPlanRow,
   type SwapAssignmentRow,
@@ -1169,4 +1170,55 @@ export async function cancelWave(
 
   await emitUiHint(db, deps.realtime, 'WAVE_CLOSED', { waveId: params.waveId }, { nowDbMs: nowDb, prng: deps.prng });
   return { waveId: params.waveId, status: 'CANCELLED', releasedCount };
+}
+
+/**
+ * Transitions a `VERIFIED` wave to `CLOSED` (`02` §3.3.4, `02` §3.3.5 row 11, P-PRUNE Guard G5):
+ * - Idempotent: returns `{ closed: false, expeditesHandedOff: 0 }` if already `CLOSED` or not `VERIFIED`.
+ * - Re-checks `latestOpen(W) = ∅` before CAS `VERIFIED -> CLOSED`.
+ * - Transitions latest `EXPEDITE_PENDING` assignments to `RELEASED(EXPEDITE_HANDED_OFF)`.
+ * - Clears any remaining `topo_slot.claim_wave_id` claims and emits `WAVE_CLOSED`.
+ */
+export async function closeVerifiedWave(
+  deps: { db: DbClient; realtime?: RealtimePublisherPort; prng?: PrngPort },
+  params: { waveId: string; nowDbMs?: number },
+): Promise<{ closed: boolean; expeditesHandedOff: number }> {
+  const { db } = deps;
+  const nowDb = params.nowDbMs ?? (await db.nowDbMs());
+  const wave = await getWaveById(db, params.waveId);
+  if (!wave || wave.status !== 'VERIFIED') {
+    return { closed: false, expeditesHandedOff: 0 };
+  }
+
+  const open = await queryLatestOpenAssignments(db, params.waveId);
+  if (open.length > 0) {
+    return { closed: false, expeditesHandedOff: 0 };
+  }
+
+  const upd = await db.execute(
+    "UPDATE swap_wave SET status = 'CLOSED', updated_at = ?, version = version + 1 WHERE wave_id = ? AND status = 'VERIFIED' AND version = ?",
+    [nowDb, params.waveId, wave.version],
+  );
+  if (upd.affectedRows !== 1) {
+    return { closed: false, expeditesHandedOff: 0 };
+  }
+
+  // Transition latest EXPEDITE_PENDING rows -> RELEASED(EXPEDITE_HANDED_OFF) (`02` §3.3.4)
+  const latestExpedites = await db.queryLimited<{ slot_path: string; attempt: number }>(
+    "SELECT a.slot_path, a.attempt FROM swap_assignment a WHERE a.wave_id = ? AND a.scan_state = 'EXPEDITE_PENDING' AND a.attempt = (SELECT MAX(b.attempt) FROM swap_assignment b WHERE b.wave_id = ? AND b.slot_path = a.slot_path) LIMIT ?",
+    [params.waveId, params.waveId],
+    500,
+  );
+  let expeditesHandedOff = 0;
+  for (const row of latestExpedites) {
+    const res = await db.execute(
+      "UPDATE swap_assignment SET scan_state = 'RELEASED', exception_code = 'EXPEDITE_HANDED_OFF', version = version + 1 WHERE wave_id = ? AND slot_path = ? AND attempt = ? AND scan_state = 'EXPEDITE_PENDING'",
+      [params.waveId, row.slot_path, row.attempt],
+    );
+    if (res.affectedRows === 1) expeditesHandedOff++;
+  }
+
+  await clearWaveSlotClaims(db, params.waveId);
+  await emitUiHint(db, deps.realtime, 'WAVE_CLOSED', { waveId: params.waveId }, { nowDbMs: nowDb, prng: deps.prng });
+  return { closed: true, expeditesHandedOff };
 }

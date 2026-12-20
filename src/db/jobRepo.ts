@@ -43,6 +43,8 @@ export async function enqueueJobRow(
     createdBy: string;
     demoBatchId?: string | null;
     nowDbMs?: number;
+    /** When true, resolves and returns the existing queued job_id on coalesce (1 extra SELECT; leave false on Class M1 hot paths). */
+    resolveExistingOnCoalesce?: boolean;
   },
 ): Promise<{ enqueued: boolean; jobId: string }> {
   const nowDb = params.nowDbMs ?? (await db.nowDbMs());
@@ -64,7 +66,19 @@ export async function enqueueJobRow(
       params.demoBatchId ?? null,
     ],
   );
-  return { enqueued: res.affectedRows === 1, jobId: params.jobId };
+  if (res.affectedRows === 1) {
+    return { enqueued: true, jobId: params.jobId };
+  }
+  if (params.resolveExistingOnCoalesce && coalesceKey !== null) {
+    const existing = await db.query<{ job_id: string }>(
+      'SELECT job_id FROM job WHERE job_type = ? AND coalesce_key = ? AND queued_marker = 1 LIMIT 1',
+      [params.jobType, coalesceKey],
+    );
+    if (existing[0]?.job_id) {
+      return { enqueued: false, jobId: String(existing[0].job_id) };
+    }
+  }
+  return { enqueued: false, jobId: params.jobId };
 }
 
 /**
