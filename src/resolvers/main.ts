@@ -51,7 +51,7 @@ import { compareAscii } from '../core/ports';
 import type { RmaEvent } from '../core/rmaMachine';
 import { generateUlid, type PrngPort } from '../core/ulid';
 import { AuthzSession } from '../app/authz/authzService';
-import { HEADER_PROP_KEY } from '../app/bridge/bridgeService';
+import { HEADER_PROP_KEY, patchPartPropKey } from '../app/bridge/bridgeService';
 import { executeCaptainAsk } from '../app/captain/captainRouter';
 import {
   createEpochSealForCage,
@@ -64,7 +64,7 @@ import {
   parseLogDryRun,
   transitionBayHuman,
 } from '../app/faults/faultService';
-import type { McpQueuePushLike } from '../app/jobs/enqueueFromMcp';
+import { enqueueCoalescedFromMcp, type McpQueuePushLike } from '../app/jobs/enqueueFromMcp';
 import {
   loadPlanningContextFromDb,
   MAX_SYNC_SOLVE_FAULTS,
@@ -883,12 +883,45 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       if (!wave) throw new HotswapError('E_NOT_FOUND', `Wave ${parsed.data.waveId} not found`);
       await rt.authz.checkStageBWave(rt.db, parsed.data.waveId, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
 
-      const assignments = await rt.db.queryLimited<Record<string, unknown>>(
-        'SELECT wave_id, slot_path, attempt, assign_kind, pulled_serial_expected, pulled_serial_scanned, assigned_serial, installed_serial_scanned, substitution_of, source_cage_id, eta_min, edge_obj60, edge_cash60, plan_digest, scan_state, exception_code, scanned_by, installed_at, verified_at, verify_evidence FROM swap_assignment WHERE wave_id = ? ORDER BY slot_path ASC, attempt ASC LIMIT ?',
-        [parsed.data.waveId],
-        500,
-      );
-      return { ok: true, wave, assignments };
+      const [assignments, custodyLegs, retryPlans] = await Promise.all([
+        rt.db.queryLimited<Record<string, unknown>>(
+          'SELECT a.wave_id, a.slot_path, a.attempt, a.assign_kind, a.pulled_serial_expected, a.pulled_serial_scanned, a.assigned_serial, a.installed_serial_scanned, a.substitution_of, a.source_cage_id, a.eta_min, a.edge_obj60, a.edge_cash60, a.plan_digest, a.scan_state, a.exception_code, a.scanned_by, a.installed_at, a.verified_at, a.verify_evidence, s.chassis_type, s.cooling_class, s.home_cage_id FROM swap_assignment a LEFT JOIN topo_slot s ON s.slot_path = a.slot_path WHERE a.wave_id = ? ORDER BY a.slot_path ASC, a.attempt ASC LIMIT ?',
+          [parsed.data.waveId],
+          500,
+        ),
+        rt.db.queryLimited<Record<string, unknown>>(
+          'SELECT cage_id, seq, leg, serial, loc_ref, delta, event_type, channel, actor_aaid, entry_hash, created_at FROM custody_leg WHERE wave_id = ? ORDER BY seq ASC, leg ASC LIMIT ?',
+          [parsed.data.waveId],
+          300,
+        ),
+        rt.db.queryLimited<Record<string, unknown>>(
+          'SELECT wave_id, slot_path, for_attempt, reason, assign_kind, serial, source_cage_id, eta_min, plan_digest, expires_at, consumed_at FROM retry_plan WHERE wave_id = ? AND consumed_at = 0 ORDER BY slot_path ASC LIMIT ?',
+          [parsed.data.waveId],
+          100,
+        ),
+      ]);
+
+      const legCages = [...new Set(custodyLegs.map((l) => String(l.cage_id ?? '')).filter(Boolean))];
+      const cageSignatures: Record<string, { signed: boolean; keyId: string | null }> = {};
+      if (legCages.length > 0) {
+        const heads = await rt.db.queryLimited<{
+          cage_id: string;
+          signed_root_b64: string | null;
+          sig_key_id: string | null;
+        }>(
+          `SELECT cage_id, signed_root_b64, sig_key_id FROM cage_ledger_head WHERE cage_id IN ${buildInPlaceholders(legCages.length)} LIMIT ?`,
+          legCages,
+          50,
+        );
+        for (const h of heads) {
+          cageSignatures[String(h.cage_id)] = {
+            signed: Boolean(h.signed_root_b64 && h.sig_key_id),
+            keyId: h.sig_key_id ? String(h.sig_key_id) : null,
+          };
+        }
+      }
+
+      return { ok: true, wave, assignments, custodyLegs, retryPlans, cageSignatures };
     },
 
     async getCertChunk({ payload }: { payload?: unknown }) {
@@ -925,39 +958,72 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         [],
         100,
       );
-      if (sb.filteredCages.length === 0 || rawWaves.length === 0) {
-        return { ok: true, waves: rawWaves };
+      if (rawWaves.length === 0) {
+        return { ok: true, waves: [] };
       }
-      // Filter summary rows by Stage-B `waveCages(W)` (M9)
+
+      // Load latest-attempt assignment state + cages for progress bar counts & Stage-B filtering (`05` §6.5, B5/M9)
       const waveIds = rawWaves.map((w) => String(w.wave_id));
-      const waveCageRows = await rt.db.queryLimited<{
+      const waveAssignRows = await rt.db.queryLimited<{
         wave_id: string;
+        slot_path: string;
+        attempt: number;
+        scan_state: string;
         source_cage_id: string | null;
         home_cage_id: string | null;
       }>(
-        `SELECT a.wave_id, a.source_cage_id, s.home_cage_id FROM swap_assignment a LEFT JOIN topo_slot s ON s.slot_path = a.slot_path WHERE a.wave_id IN ${buildInPlaceholders(waveIds.length)} LIMIT ?`,
+        `SELECT a.wave_id, a.slot_path, a.attempt, a.scan_state, a.source_cage_id, s.home_cage_id FROM swap_assignment a LEFT JOIN topo_slot s ON s.slot_path = a.slot_path WHERE a.wave_id IN ${buildInPlaceholders(waveIds.length)} ORDER BY a.wave_id ASC, a.slot_path ASC, a.attempt ASC LIMIT ?`,
         waveIds,
-        2000,
+        4000,
       );
+
       const cagesByWave = new Map<string, Set<string>>();
-      for (const r of waveCageRows) {
+      const latestByWaveSlot = new Map<string, Map<string, string>>();
+      for (const r of waveAssignRows) {
         const wid = String(r.wave_id);
-        let set = cagesByWave.get(wid);
-        if (!set) {
-          set = new Set<string>();
-          cagesByWave.set(wid, set);
+        let cSet = cagesByWave.get(wid);
+        if (!cSet) {
+          cSet = new Set<string>();
+          cagesByWave.set(wid, cSet);
         }
-        if (r.home_cage_id) set.add(String(r.home_cage_id));
-        if (r.source_cage_id) set.add(String(r.source_cage_id));
+        if (r.home_cage_id) cSet.add(String(r.home_cage_id));
+        if (r.source_cage_id) cSet.add(String(r.source_cage_id));
+
+        let slotMap = latestByWaveSlot.get(wid);
+        if (!slotMap) {
+          slotMap = new Map<string, string>();
+          latestByWaveSlot.set(wid, slotMap);
+        }
+        slotMap.set(String(r.slot_path), String(r.scan_state));
       }
-      const waves = rawWaves.filter((w) => {
-        const cages = cagesByWave.get(String(w.wave_id));
-        if (!cages || cages.size === 0) return true;
-        for (const c of cages) {
-          if (!sb.permittedCages.has(c)) return false;
+
+      const enrichWave = (w: Record<string, unknown>) => {
+        const wid = String(w.wave_id);
+        const slotMap = latestByWaveSlot.get(wid);
+        let verifiedCount = 0;
+        const totalCount = slotMap ? slotMap.size : Number(w.fault_count ?? 0);
+        if (slotMap) {
+          for (const st of slotMap.values()) {
+            if (st === 'VERIFIED') verifiedCount++;
+          }
         }
-        return true;
-      });
+        return { ...w, verified_count: verifiedCount, total_count: totalCount };
+      };
+
+      if (sb.filteredCages.length === 0) {
+        return { ok: true, waves: rawWaves.map(enrichWave) };
+      }
+
+      const waves = rawWaves
+        .filter((w) => {
+          const cages = cagesByWave.get(String(w.wave_id));
+          if (!cages || cages.size === 0) return true;
+          for (const c of cages) {
+            if (!sb.permittedCages.has(c)) return false;
+          }
+          return true;
+        })
+        .map(enrichWave);
       return {
         ok: true,
         waves,
@@ -973,7 +1039,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       const wave = await getWaveByIssueKey(rt.db, parsed.data.issueKey);
       if (wave) {
         await rt.authz.checkStageBWave(rt.db, String(wave.wave_id), 'BROWSE_PROJECTS', 'REQUIRE_ALL');
-        const [assignments, legs] = await Promise.all([
+        const [assignments, legs, deltaRows] = await Promise.all([
           rt.db.queryLimited<Record<string, unknown>>(
             'SELECT slot_path, attempt, assign_kind, assigned_serial, installed_serial_scanned, source_cage_id, scan_state, exception_code, verify_evidence FROM swap_assignment WHERE wave_id = ? ORDER BY slot_path ASC, attempt ASC LIMIT ?',
             [wave.wave_id],
@@ -984,8 +1050,46 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
             [wave.wave_id],
             200,
           ),
+          rt.db.queryLimited<{ ack_state: string }>(
+            "SELECT ack_state FROM netbox_delta WHERE jira_issue_key = ? AND ack_state <> 'SUPERSEDED' LIMIT ?",
+            [parsed.data.issueKey],
+            200,
+          ),
         ]);
-        return { ok: true, kind: 'WAVE' as const, wave, assignments, custodyLegs: legs };
+        let pendingCount = 0;
+        let publishedCount = 0;
+        let ackedCount = 0;
+        let rejectedCount = 0;
+        for (const d of deltaRows) {
+          const st = String(d.ack_state);
+          if (st === 'PENDING') pendingCount++;
+          else if (st === 'PUBLISHED') publishedCount++;
+          else if (st === 'ACKED') ackedCount++;
+          else if (st === 'REJECTED') rejectedCount++;
+        }
+        const ackState: 'REJECTED' | 'PENDING' | 'ACKED' | 'NONE' =
+          rejectedCount > 0
+            ? 'REJECTED'
+            : pendingCount + publishedCount > 0
+              ? 'PENDING'
+              : ackedCount > 0
+                ? 'ACKED'
+                : 'NONE';
+        return {
+          ok: true,
+          kind: 'WAVE' as const,
+          wave,
+          assignments,
+          custodyLegs: legs,
+          bridgeState: {
+            ackState,
+            pendingCount,
+            publishedCount,
+            ackedCount,
+            rejectedCount,
+            totalCount: deltaRows.length,
+          },
+        };
       }
       const rmaRows = await rt.db.queryLimited<Record<string, unknown>>(
         'SELECT rma_id, serial, lineage_id, state, fault_axis, oem_rma_ref, replacement_serial, opened_at FROM rma_case WHERE jira_issue_key = ? LIMIT ?',
@@ -993,7 +1097,31 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         20,
       );
       if (rmaRows.length > 0) {
-        return { ok: true, kind: 'RMA' as const, rmaCases: rmaRows };
+        const lineageId = String(rmaRows[0]!.lineage_id ?? '');
+        let lineage: Record<string, unknown> | null = null;
+        let units: Array<Record<string, unknown>> = [];
+        let escalationPack: Record<string, unknown> | null = null;
+        if (lineageId) {
+          const [linRows, unitRows, packRows] = await Promise.all([
+            rt.db.query<Record<string, unknown>>(
+              'SELECT lineage_id, root_serial, generations, rma_count_365d, lemon_level, escalation_pack_id, updated_at FROM lineage WHERE lineage_id = ? LIMIT 1',
+              [lineageId],
+            ),
+            rt.db.queryLimited<Record<string, unknown>>(
+              'SELECT serial, sku_class, lot_id, state, location_ref, generation, ntf_count, first_install_at, burn_in_started_at FROM serial_unit WHERE lineage_id = ? ORDER BY generation ASC LIMIT ?',
+              [lineageId],
+              50,
+            ),
+            rt.db.query<Record<string, unknown>>(
+              'SELECT pack_id, lineage_id, lemon_level, sha256, created_at FROM escalation_pack WHERE lineage_id = ? ORDER BY created_at DESC LIMIT 1',
+              [lineageId],
+            ),
+          ]);
+          lineage = linRows[0] ?? null;
+          units = unitRows;
+          escalationPack = packRows[0] ?? null;
+        }
+        return { ok: true, kind: 'RMA' as const, rmaCases: rmaRows, lineage, units, escalationPack };
       }
       return { ok: true, kind: 'NONE' as const };
     },
@@ -1460,22 +1588,20 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           event: z.enum([
             'BENCH_DIAG_PASS',
             'BENCH_DIAG_FAIL',
-            'CLOSE_NTF',
+            'START_NTF_BURN_IN',
             'REQUEST_OEM_RMA',
             'SHIP_TO_OEM',
             'RECEIVE_REPLACEMENT',
             'RESTOCK_REPLACEMENT',
-            'REPLACEMENT_BURN_IN_FAIL',
+            'REPLACEMENT_DOA_FAIL',
             'CLOSE_CREDIT',
-            'CLOSE_SCRAPPED',
+            'CLOSE_SCRAP',
           ]),
           evidence: z
             .object({
               oemRmaRef: z.string().max(64).optional(),
               replacementSerial: z.string().max(64).optional(),
               reason: z.string().max(500).optional(),
-              burnInVerdict: z.enum(['PASS', 'FAIL', 'INCONCLUSIVE']).optional(),
-              soakElapsed: z.boolean().optional(),
             })
             .optional(),
           replacementMeta: z
@@ -1687,7 +1813,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       }
 
       const rawFindings = await rt.db.queryLimited<Record<string, unknown>>(
-        'SELECT f.finding_id, f.run_id, f.slot_path, f.ledger_sn, f.netbox_sn, f.telemetry_sn, f.t_covered, f.verdict, f.resolution, f.delta_id, f.created_at, s.home_cage_id FROM drift_finding f LEFT JOIN topo_slot s ON s.slot_path = f.slot_path WHERE f.run_id = ? ORDER BY f.slot_path ASC LIMIT ?',
+        'SELECT f.finding_id, f.run_id, f.slot_path, f.ledger_sn, f.netbox_sn, f.telemetry_sn, f.t_covered, f.verdict, f.resolution, f.delta_id, f.created_at, s.home_cage_id, nd.patch_json, nd.jira_issue_key AS delta_jira_issue_key FROM drift_finding f LEFT JOIN topo_slot s ON s.slot_path = f.slot_path LEFT JOIN netbox_delta nd ON nd.delta_id = f.delta_id WHERE f.run_id = ? ORDER BY f.slot_path ASC LIMIT ?',
         [String(run.run_id)],
         500,
       );
@@ -1696,7 +1822,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           const cage = f.home_cage_id ? String(f.home_cage_id) : null;
           return !cage || sb.permittedCages.has(cage);
         })
-        .map(({ home_cage_id: _cage, ...rest }) => rest);
+        .map((f) => ({ ...f, cage_id: f.home_cage_id ?? null }));
 
       return {
         ok: true,
@@ -1806,26 +1932,57 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       );
       const visibleCages = allCages.filter((c) => sb.permittedCages.has(String(c.cage_id)));
 
-      const deltas = parsed.data.issueKey
+      const activeIssueKey =
+        parsed.data.issueKey ?? visibleCages.find((c) => c.bridge_issue_key)?.bridge_issue_key ?? null;
+
+      const deltas = activeIssueKey
         ? await rt.db.queryLimited<Record<string, unknown>>(
-            'SELECT delta_id, cage_id, custody_seq, slot_path, origin, ack_state, reject_reason, runner_id, published_at, acked_at, created_at FROM netbox_delta WHERE jira_issue_key = ? ORDER BY order_key DESC LIMIT ?',
-            [parsed.data.issueKey],
+            "SELECT delta_id, cage_id, custody_seq, slot_path, origin, jira_issue_key, patch_json, ack_state, reject_reason, runner_id, published_at, acked_at, created_at FROM netbox_delta WHERE jira_issue_key = ? AND ack_state <> 'SUPERSEDED' ORDER BY order_key DESC LIMIT ?",
+            [activeIssueKey],
             200,
           )
         : await rt.db.queryLimited<Record<string, unknown>>(
-            "SELECT delta_id, cage_id, custody_seq, slot_path, origin, jira_issue_key, ack_state, reject_reason, runner_id, published_at, acked_at, created_at FROM netbox_delta WHERE ack_state <> 'SUPERSEDED' ORDER BY created_at DESC LIMIT ?",
+            "SELECT delta_id, cage_id, custody_seq, slot_path, origin, jira_issue_key, patch_json, ack_state, reject_reason, runner_id, published_at, acked_at, created_at FROM netbox_delta WHERE ack_state <> 'SUPERSEDED' ORDER BY created_at DESC LIMIT ?",
             [],
             200,
           );
 
-      const jira = new JiraRestClient(rt.jiraAsUser, { maxCalls: 6 });
-      let headerProperty: unknown = null;
-      if (parsed.data.issueKey) {
-        const hdr = await jira.getIssueProperty(parsed.data.issueKey, HEADER_PROP_KEY).catch(() => ({
+      const jira = new JiraRestClient(rt.jiraAsUser, { maxCalls: 36 });
+      let headerProperty: Record<string, unknown> | null = null;
+      const parts: Array<{
+        partKey: string;
+        part: number;
+        bytes: number;
+        deltaCount: number;
+        keyId: string | null;
+        signed: boolean;
+      }> = [];
+      let signatureState: { signed: boolean; keyId: string | null } = { signed: false, keyId: null };
+
+      if (activeIssueKey) {
+        const hdr = await jira.getIssueProperty(activeIssueKey, HEADER_PROP_KEY).catch(() => ({
           ok: false,
           value: null,
         }));
-        headerProperty = hdr.ok ? hdr.value : null;
+        if (hdr.ok && hdr.value && typeof hdr.value === 'object') {
+          headerProperty = hdr.value as Record<string, unknown>;
+          const bundleParts = Math.min(32, Math.max(0, Number(headerProperty.bundleParts ?? 0)));
+          for (let p = 1; p <= bundleParts; p++) {
+            const pk = patchPartPropKey(p);
+            const partRes = await jira.getIssueProperty(activeIssueKey, pk).catch(() => ({ ok: false, value: null }));
+            if (partRes.ok && partRes.value && typeof partRes.value === 'object') {
+              const pv = partRes.value as Record<string, unknown>;
+              const bytes = Buffer.byteLength(JSON.stringify(pv), 'utf8');
+              const deltaCount = Array.isArray(pv.deltas) ? pv.deltas.length : 0;
+              const keyId = typeof pv.keyId === 'string' ? pv.keyId : null;
+              const signed = Boolean(keyId && typeof pv.sig === 'string' && pv.sig.length > 0);
+              parts.push({ partKey: pk, part: p, bytes, deltaCount, keyId, signed });
+              if (signed && !signatureState.signed) {
+                signatureState = { signed: true, keyId };
+              }
+            }
+          }
+        }
       }
 
       const lastAckRows = await rt.db.query<{ max_acked: number | null }>(
@@ -1835,14 +1992,59 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       return {
         ok: true,
         jql: 'issue.property[hotswap_dcim].ackState = "PENDING"',
+        selectedIssueKey: activeIssueKey,
         cages: visibleCages.map((c) => ({
           cageId: String(c.cage_id),
           bridgeIssueKey: c.bridge_issue_key,
         })),
         headerProperty,
+        parts,
+        signatureState,
         deltas: deltas.filter((d) => sb.permittedCages.has(String(d.cage_id))),
         lastAckAt: Number(lastAckRows[0]?.max_acked ?? 0) || null,
       };
+    },
+
+    async queueBridgePublish({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z.object({ issueKey: z.string().min(1).max(32) }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid issueKey');
+
+      const cageMatches = await rt.db.query<{ cage_id: string }>(
+        'SELECT cage_id FROM spare_cage WHERE bridge_issue_key = ? LIMIT 10',
+        [parsed.data.issueKey],
+      );
+      if (cageMatches.length > 0) {
+        await rt.authz.checkStageBCages(
+          rt.db,
+          cageMatches.map((c) => String(c.cage_id)),
+          'EDIT_ISSUES',
+          'REQUIRE_ALL',
+        );
+      } else {
+        const wave = await getWaveByIssueKey(rt.db, parsed.data.issueKey);
+        if (!wave) {
+          throw new HotswapError(
+            'E_NOT_FOUND',
+            `Issue ${parsed.data.issueKey} is not a configured HOTSWAP bridge or wave issue`,
+          );
+        }
+        await rt.authz.checkStageBWave(rt.db, String(wave.wave_id), 'EDIT_ISSUES', 'REQUIRE_ALL');
+      }
+
+      const enq = await enqueueCoalescedFromMcp(
+        rt.db,
+        'PUBLISH_PROPERTIES',
+        { issueKey: parsed.data.issueKey },
+        {
+          coalesceKey: `bridge:${parsed.data.issueKey}`,
+          createdBy: stageA.accountId,
+          queue: rt.mcpQueue,
+          prng: rt.prng,
+        },
+      );
+      return { ok: true, issueKey: parsed.data.issueKey, jobId: enq.jobId, coalesced: !enq.enqueued };
     },
 
     async syncMailboxNow({ payload }: { payload?: unknown }) {

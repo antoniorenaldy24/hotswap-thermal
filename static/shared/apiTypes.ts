@@ -268,5 +268,136 @@ export interface IssuePanelResponse {
   wave?: Record<string, unknown>;
   assignments?: Array<Record<string, unknown>>;
   custodyLegs?: Array<Record<string, unknown>>;
+  bridgeState?: {
+    ackState: 'REJECTED' | 'PENDING' | 'ACKED' | 'NONE';
+    pendingCount: number;
+    publishedCount: number;
+    ackedCount: number;
+    rejectedCount: number;
+    totalCount: number;
+  };
   rmaCases?: Array<Record<string, unknown>>;
+  lineage?: Record<string, unknown> | null;
+  units?: Array<Record<string, unknown>>;
+  escalationPack?: Record<string, unknown> | null;
+}
+
+export interface WaveSummaryRow {
+  wave_id: string;
+  status: string;
+  scope_path: string | null;
+  spare_cap_mode: SpareCapMode;
+  fault_count: number;
+  expedite_count: number;
+  blocked_bay_count: number;
+  optimal_obj60: number;
+  greedy_obj60: number;
+  optimal_cash60: number;
+  greedy_cash60: number;
+  jira_issue_key: string | null;
+  cert_verified: number;
+  max_violation: number;
+  verified_count?: number;
+  total_count?: number;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+  expires_at: number;
+}
+
+export interface WaveDetailResponse {
+  ok: boolean;
+  wave: WaveSummaryRow & { cert_sha256?: string; plan_digest?: string };
+  assignments: Array<Record<string, unknown>>;
+  custodyLegs?: Array<Record<string, unknown>>;
+  retryPlans?: Array<Record<string, unknown>>;
+  cageSignatures?: Record<string, { signed: boolean; keyId: string | null }>;
+}
+
+export interface RmaCaseRow {
+  rma_id: string;
+  serial: string;
+  lineage_id: string;
+  state: string;
+  fault_axis: string;
+  oem_rma_ref: string | null;
+  jira_issue_key: string | null;
+  replacement_serial: string | null;
+  opened_at: number;
+  updated_at: number;
+  lemon_level?: number;
+  generations?: number;
+}
+
+export interface DriftRunResponse {
+  ok: boolean;
+  run: {
+    run_id: string;
+    status: string;
+    counts_json: string;
+    started_at: number;
+    finished_at: number | null;
+  } | null;
+  findings: Array<{
+    finding_id: string;
+    run_id: string;
+    slot_path: string;
+    ledger_sn: string | null;
+    netbox_sn: string | null;
+    telemetry_sn: string | null;
+    t_covered: number;
+    verdict: DriftVerdict;
+    resolution: string;
+    delta_id: string | null;
+    patch_json?: string | null;
+    delta_jira_issue_key?: string | null;
+    cage_id?: string | null;
+    created_at: number;
+  }>;
+}
+
+export interface BridgeStateResponse {
+  ok: boolean;
+  jql: string;
+  selectedIssueKey?: string | null;
+  cages: Array<{ cageId: string; bridgeIssueKey: string | null }>;
+  headerProperty: Record<string, unknown> | null;
+  parts?: Array<{
+    partKey: string;
+    part: number;
+    bytes: number;
+    deltaCount: number;
+    keyId: string | null;
+    signed: boolean;
+  }>;
+  signatureState?: { signed: boolean; keyId: string | null };
+  deltas: Array<Record<string, unknown>>;
+  lastAckAt: number | null;
+}
+
+export interface CaptainAskResponse {
+  ok: boolean;
+  requiresConfirmation: boolean;
+  tool: string;
+  requestId?: string;
+  markdown: string;
+  source: 'LLM' | 'TEMPLATE_FALLBACK' | 'GUIDANCE';
+  model: string;
+  factsUsed: string[];
+  confirmPayload?: Record<string, unknown>;
+  envelope?: Record<string, unknown>;
+}
+
+export interface TabShellProps {
+  hall: string;
+  opsProjectKey: string | null;
+  jsmAvailable?: boolean;
+  canEdit?: boolean;
+  isAdmin?: boolean;
+  capabilities?: BootstrapResponse['capabilities'];
+  rtMode?: 'CONNECTING' | 'LIVE' | 'POLLING';
+  onNavigateToSlot?: (slotPath: string) => void;
+  onActivateDriftOverlay?: () => void;
+  onLogCommitted?: (slotPaths: string[], ignoredCount: number) => void;
+  onRefreshFleet?: () => void;
 }

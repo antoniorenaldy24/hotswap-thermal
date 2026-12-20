@@ -213,6 +213,27 @@ export async function transitionRmaCase(
 
   const evidence: RmaTransitionEvidence = { ...(params.evidence ?? {}) };
 
+  // Auto-hydrate latest burn-in verdict/level & remap failure for OPEN_BENCH transitions
+  if (params.event === 'BENCH_DIAG_PASS' || params.event === 'BENCH_DIAG_FAIL') {
+    if (!evidence.burnInVerdict || evidence.diagLevel === undefined) {
+      const biRows = await db.query<{ verdict: 'PASS' | 'FAIL' | 'INCONCLUSIVE'; level: number }>(
+        'SELECT verdict, level FROM burn_in_result WHERE serial = ? ORDER BY finished_at DESC LIMIT 1',
+        [rma.serial],
+      );
+      if (biRows[0]) {
+        if (!evidence.burnInVerdict) evidence.burnInVerdict = biRows[0].verdict;
+        if (evidence.diagLevel === undefined) evidence.diagLevel = Number(biRows[0].level);
+      }
+    }
+    if (params.event === 'BENCH_DIAG_PASS' && evidence.hasRemapFailure === undefined) {
+      const remapRows = await db.query<{ cnt: number | string }>(
+        "SELECT COUNT(*) AS cnt FROM fault_event WHERE serial = ? AND signal_code IN ('XID:64', 'SMI:REMAP_FAILURE')",
+        [rma.serial],
+      );
+      evidence.hasRemapFailure = Number(remapRows[0]?.cnt ?? 0) > 0;
+    }
+  }
+
   // Auto-hydrate flagged RMA events (XID 64/95 or SMI:REMAP_FAILURE) for OPEN_BENCH -> BENCH_FAIL
   if (params.event === 'BENCH_DIAG_FAIL' && evidence.hasFlaggedRmaEvent === undefined) {
     const flagged = await db.query<{ cnt: number | string }>(
@@ -222,13 +243,16 @@ export async function transitionRmaCase(
     evidence.hasFlaggedRmaEvent = Number(flagged[0]?.cnt ?? 0) > 0;
   }
 
-  // Auto-hydrate soak elapsed & latest burn-in PASS for RESTOCK_REPLACEMENT
-  if (params.event === 'RESTOCK_REPLACEMENT') {
+  // Auto-hydrate soak elapsed & latest burn-in verdict for RESTOCK_REPLACEMENT and REPLACEMENT_DOA_FAIL
+  if (params.event === 'RESTOCK_REPLACEMENT' || params.event === 'REPLACEMENT_DOA_FAIL') {
     const targetSn = rma.replacement_serial ? String(rma.replacement_serial) : String(rma.serial);
-    const repUnit = await getSerialUnit(db, targetSn);
-    const soakMs = (deps.burnInSoakHours ?? DEFAULT_BURN_IN_SOAK_HOURS) * 3_600_000;
-    if (evidence.soakElapsed === undefined && repUnit) {
-      evidence.soakElapsed = Number(repUnit.burn_in_started_at) > 0 && nowDb >= Number(repUnit.burn_in_started_at) + soakMs;
+    if (params.event === 'RESTOCK_REPLACEMENT' && evidence.soakElapsed === undefined) {
+      const repUnit = await getSerialUnit(db, targetSn);
+      const soakMs = (deps.burnInSoakHours ?? DEFAULT_BURN_IN_SOAK_HOURS) * 3_600_000;
+      if (repUnit) {
+        evidence.soakElapsed =
+          Number(repUnit.burn_in_started_at) > 0 && nowDb >= Number(repUnit.burn_in_started_at) + soakMs;
+      }
     }
     if (!evidence.burnInVerdict) {
       const biRows = await db.query<{ verdict: 'PASS' | 'FAIL' | 'INCONCLUSIVE' }>(

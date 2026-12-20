@@ -24,9 +24,41 @@ export interface BridgeHistoryLike {
 
 export interface MockBridgePort {
   invoke: <T>(name: string, payload?: Record<string, unknown>) => Promise<T>;
-  getContext?: () => Promise<{ moduleKey: string; theme?: { colorMode?: string }; extension?: Record<string, unknown> }>;
+  getContext?: () => Promise<{
+    moduleKey: string;
+    siteUrl?: string;
+    theme?: { colorMode?: string };
+    extension?: Record<string, unknown>;
+  }>;
   createHistory?: () => Promise<BridgeHistoryLike>;
   enableTheme?: () => Promise<void>;
+  openRouterUrl?: (url: string) => Promise<void>;
+}
+
+let cachedSiteUrl: string | null = null;
+
+/** Returns the host Jira siteUrl (e.g. `https://site.atlassian.net`) captured from `view.getContext()`. */
+export function getCachedSiteUrl(): string | null {
+  return cachedSiteUrl;
+}
+
+/** Opens a host-relative Jira path via `@forge/bridge` `router.open` (safe inside Forge CDN iframe). */
+export async function openHostPath(relPath: string): Promise<boolean> {
+  const fullUrl = cachedSiteUrl ? `${cachedSiteUrl.replace(/\/$/, '')}${relPath}` : relPath;
+  if (typeof window !== 'undefined' && window.__HOTSWAP_MOCK_BRIDGE__) {
+    if (window.__HOTSWAP_MOCK_BRIDGE__.openRouterUrl) {
+      await window.__HOTSWAP_MOCK_BRIDGE__.openRouterUrl(fullUrl);
+      return true;
+    }
+    return false;
+  }
+  try {
+    const { router } = await loadForgeBridge();
+    await router.open(fullUrl);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 declare global {
@@ -74,6 +106,10 @@ export async function initForgeEnvironment(options: { forceDark?: boolean } = {}
       ? await mock.getContext()
       : await (await loadForgeBridge()).view.getContext();
     if (ctx?.moduleKey) moduleKey = ctx.moduleKey;
+    const rawSiteUrl = (ctx as { siteUrl?: unknown } | undefined)?.siteUrl;
+    if (typeof rawSiteUrl === 'string' && rawSiteUrl.length > 0) {
+      cachedSiteUrl = rawSiteUrl.replace(/\/$/, '');
+    }
     if (ctx?.extension && typeof ctx.extension === 'object') {
       extension = ctx.extension as Record<string, unknown>;
     }

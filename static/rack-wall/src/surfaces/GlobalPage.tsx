@@ -20,6 +20,7 @@ import type {
   RunCascadeResponse,
   SlotDetailResponse,
   SolvePlanResponse,
+  TabShellProps,
 } from '../../../shared/apiTypes';
 import {
   createClientRequestId,
@@ -50,7 +51,6 @@ import type { ActiveCellPulse } from '../command/rackWallRenderer';
 import { ShortcutDialog } from '../command/ShortcutDialog';
 import { SlotDrawer } from '../command/SlotDrawer';
 import { SolvePlanDrawer } from '../command/SolvePlanDrawer';
-import type { TabShellProps } from '../tabs/WavesTab';
 
 type SheetTabId = 'COMMAND' | 'WAVES' | 'RMA' | 'LOGDRIFT' | 'MCP';
 type DrawerMode = 'NONE' | 'SLOT' | 'PLAN' | 'CERT';
@@ -110,6 +110,8 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   const [verifiedIndices, setVerifiedIndices] = useState<Set<number>>(() => new Set());
   const [bayToast, setBayToast] = useState<{ slotPath: string; message: string } | null>(null);
   const [causalityLine, setCausalityLine] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [logBeamLine, setLogBeamLine] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [logCommitNotice, setLogCommitNotice] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const kpiCapRef = useRef<HTMLDivElement>(null);
@@ -247,6 +249,65 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
       history.replace('#');
     }
   }, [history]);
+
+  // UI-D6 Beat 1: Commit log -> switch to Command wall + 1 px beam landing on affected cell + pulse
+  const handleLogCommitted = useCallback(
+    (slotPaths: string[], ignoredCount: number) => {
+      setActiveTab('COMMAND');
+      void fetchData(activeHall);
+      if (ignoredCount > 0) {
+        setLogCommitNotice(
+          `Committed log signals to Rack Wall (${ignoredCount} app-class XID row(s) struck through — zero hardware action).`,
+        );
+      }
+      const firstPath = slotPaths[0];
+      if (!firstPath) return;
+      window.setTimeout(() => {
+        const curModel = modelRef.current;
+        if (!curModel) return;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const beamPulses: ActiveCellPulse[] = [];
+        for (const sp of slotPaths) {
+          const idx = curModel.slotIndexByPath.get(sp);
+          if (idx !== undefined) {
+            beamPulses.push({ slotIndex: idx, startedAtMs: now, kind: 'FAULT' });
+          }
+        }
+        if (beamPulses.length > 0) {
+          const primaryIdx = beamPulses[0]!.slotIndex;
+          setPulses(beamPulses);
+          triggerFlyTo(primaryIdx);
+          selectSlotIndex(primaryIdx, false, true);
+          if (typeof window !== 'undefined' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+            const pt = cellScreenCoordRef.current?.(primaryIdx);
+            if (pt) {
+              setLogBeamLine({ x0: 320, y0: 52, x1: pt.x, y1: pt.y });
+              window.setTimeout(() => setLogBeamLine(null), 600);
+            }
+          }
+        }
+      }, 60);
+    },
+    [activeHall, fetchData, triggerFlyTo, selectSlotIndex],
+  );
+
+  const handleNavigateToSlot = useCallback(
+    (slotPath: string) => {
+      setActiveTab('COMMAND');
+      const curModel = modelRef.current;
+      const idx = curModel?.slotIndexByPath.get(slotPath);
+      if (idx !== undefined) {
+        triggerFlyTo(idx);
+        selectSlotIndex(idx, false, true);
+      }
+    },
+    [triggerFlyTo, selectSlotIndex],
+  );
+
+  const handleActivateDriftOverlay = useCallback(() => {
+    setFilters((f) => ({ ...f, driftOverlay: true }));
+    setActiveTab('COMMAND');
+  }, []);
 
   // Restore deep-linked `#slot=...` on load AND listen to Back/Forward history navigation (`UI-D8`, `M4`)
   const restoredDeepLinkRef = useRef(false);
@@ -870,6 +931,15 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
             </div>
           )}
 
+          {logCommitNotice && (
+            <div class="hs-toast-bar" style={{ borderColor: 'var(--hs-bay)' }} role="status">
+              <span class="hs-meta">{logCommitNotice}</span>
+              <button type="button" class="hs-btn hs-btn-icon" onClick={() => setLogCommitNotice(null)}>
+                ×
+              </button>
+            </div>
+          )}
+
           {loading ? (
             <div class="hs-panel-surface">
               <div class="hs-meta">Initializing HOTSWAP-THERMAL fleet state…</div>
@@ -1234,7 +1304,21 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
           ) : lazyTabComp ? (
             (() => {
               const TabComp = lazyTabComp;
-              return <TabComp hall={activeHall} opsProjectKey={bootstrap.opsProjectKey} />;
+              return (
+                <TabComp
+                  hall={activeHall}
+                  opsProjectKey={bootstrap.opsProjectKey}
+                  jsmAvailable={Boolean(bootstrap.jsmAvailable)}
+                  canEdit={Boolean(bootstrap.permissions?.EDIT_ISSUES)}
+                  isAdmin={Boolean(bootstrap.permissions?.ADMINISTER)}
+                  capabilities={bootstrap.capabilities}
+                  rtMode={rtMode}
+                  onNavigateToSlot={handleNavigateToSlot}
+                  onActivateDriftOverlay={handleActivateDriftOverlay}
+                  onLogCommitted={handleLogCommitted}
+                  onRefreshFleet={() => void fetchData(activeHall)}
+                />
+              );
             })()
           ) : (
             <div class="hs-panel-surface">
@@ -1326,6 +1410,21 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
             stroke-dasharray="4 2"
           />
           <circle cx={causalityLine.x1} cy={causalityLine.y1} r="3.5" fill="var(--hs-optimal)" />
+        </svg>
+      )}
+
+      {/* 600ms Log-Drop -> Rack Wall 1px Beam Overlay (UI-D6 Beat 1) */}
+      {logBeamLine && (
+        <svg class="hs-causality-leader" aria-hidden="true" data-testid="log-commit-beam">
+          <line
+            x1={logBeamLine.x0}
+            y1={logBeamLine.y0}
+            x2={logBeamLine.x1}
+            y2={logBeamLine.y1}
+            stroke="var(--hs-bay)"
+            stroke-width="1"
+          />
+          <circle cx={logBeamLine.x1} cy={logBeamLine.y1} r="4" fill="var(--hs-bay)" />
         </svg>
       )}
 

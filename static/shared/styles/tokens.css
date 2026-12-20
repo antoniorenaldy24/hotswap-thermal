@@ -571,3 +571,247 @@ dialog.hs-dialog::backdrop {
   font-size: 11px;
   color: var(--hs-text-1);
 }
+
+/* Mobile-First Portal Cut-Sheet (>= 320px column-safe, ZERO vh units, >= 44px touch targets — 05 §6.9) */
+.hs-portal-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-inline-size: 0;
+  max-inline-size: 640px;
+}
+
+.hs-portal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--hs-bg-1);
+  border: 1px solid var(--hs-line-strong);
+}
+
+.hs-portal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--hs-bg-1);
+  border: 1px solid var(--hs-line-strong);
+}
+
+.hs-portal-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hs-portal-fieldset {
+  border: 1px solid var(--hs-line);
+  background: var(--hs-bg-0);
+  padding: 8px 10px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hs-portal-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 44px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.hs-portal-check input[type='checkbox'] {
+  inline-size: 20px;
+  block-size: 20px;
+  accent-color: var(--hs-optimal);
+}
+
+.hs-portal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 16px font-size prevents iOS Safari zoom on focus; 48px touch target (Modern Web Guidance Forms) */
+.hs-portal-input {
+  inline-size: 100%;
+  min-block-size: 46px;
+  padding: 8px 10px;
+  font-family: var(--hs-font-mono);
+  font-size: 16px;
+  background: var(--hs-bg-0);
+  color: var(--hs-text-1);
+  border: 1px solid var(--hs-line-strong);
+  border-radius: 2px;
+}
+
+.hs-portal-btn-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hs-portal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 46px;
+  padding: 10px 12px;
+  background: var(--hs-bg-2);
+  color: var(--hs-text-1);
+  border: 1px solid var(--hs-line-strong);
+  border-radius: 2px;
+  font-family: var(--hs-font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hs-portal-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hs-portal-btn-ok {
+  color: var(--hs-verified);
+  border-color: var(--hs-verified);
+}
+
+.hs-portal-btn-warn {
+  color: var(--hs-warn);
+  border-color: var(--hs-warn);
+}
+
+.hs-portal-btn-fault {
+  color: var(--hs-fault);
+  border-color: var(--hs-fault);
+}
+
+.hs-portal-banner {
+  padding: 10px 12px;
+  border: 1px solid var(--hs-line-strong);
+  background: var(--hs-bg-0);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.hs-portal-banner-ok {
+  border-color: var(--hs-verified);
+  color: var(--hs-verified);
+}
+
+.hs-portal-banner-warn {
+  border-color: var(--hs-warn);
+  color: var(--hs-warn);
+}
+
+.hs-portal-banner-fault {
+  border-color: var(--hs-fault);
+  color: var(--hs-fault);
+}
+
+.hs-portal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--hs-line);
+  background: var(--hs-bg-0);
+}
+
+/* Split-pane & Board Layouts for WP-12 Tabs & WP-13 Admin Wizard */
+.hs-tab-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px;
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.hs-tab-scroll {
+  padding: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-block-size: 0;
+}
+
+.hs-kanban {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.hs-kanban-col {
+  border: 1px solid var(--hs-line);
+  background: var(--hs-bg-1);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hs-wizard-steps {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.hs-wizard-step-btn {
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding: 6px 8px;
+  background: var(--hs-bg-1);
+  color: var(--hs-text-2);
+  border: 1px solid var(--hs-line);
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  text-align: start;
+  cursor: pointer;
+}
+
+.hs-wizard-step-btn[aria-current='step'] {
+  background: var(--hs-bg-2);
+  color: var(--hs-optimal);
+  border-color: var(--hs-optimal);
+}
+
+@media (max-width: 900px) {
+  .hs-tab-grid {
+    grid-template-columns: 1fr;
+  }
+  .hs-wizard-steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Printable Cut-Sheet formatting */
+@media print {
+  .hs-masthead,
+  .hs-kpi-ledger,
+  .hs-ticker,
+  .hs-no-print {
+    display: none !important;
+  }
+}
+

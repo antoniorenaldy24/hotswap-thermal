@@ -33,7 +33,7 @@ function buildRackWallCodeSplitting() {
     groups: [
       {
         name: 'shared-runtime',
-        priority: 30,
+        priority: 35,
         test: (id: string) => {
           const norm = id.replace(/\\/g, '/');
           return (
@@ -42,43 +42,24 @@ function buildRackWallCodeSplitting() {
             norm.includes('/static/shared/bridge.ts') ||
             norm.includes('/static/shared/guilloche.ts') ||
             norm.includes('/static/shared/GuillocheSeal.tsx') ||
+            norm.includes('/static/shared/LineageRingsSvg.tsx') ||
             norm.includes('/static/shared/FallbackModals.tsx')
           );
         },
       },
       {
         name: 'issue-panel',
-        priority: 25,
+        priority: 30,
         test: (id: string) => id.replace(/\\/g, '/').includes('/surfaces/IssuePanel'),
       },
       {
         name: 'admin-page',
-        priority: 25,
+        priority: 30,
         test: (id: string) => id.replace(/\\/g, '/').includes('/surfaces/AdminPage'),
       },
       {
-        name: 'tab-waves',
-        priority: 25,
-        test: (id: string) => id.replace(/\\/g, '/').includes('/tabs/WavesTab'),
-      },
-      {
-        name: 'tab-rma',
-        priority: 25,
-        test: (id: string) => id.replace(/\\/g, '/').includes('/tabs/RmaLotsTab'),
-      },
-      {
-        name: 'tab-logdrift',
-        priority: 25,
-        test: (id: string) => id.replace(/\\/g, '/').includes('/tabs/LogDriftTab'),
-      },
-      {
-        name: 'tab-mcp',
-        priority: 25,
-        test: (id: string) => id.replace(/\\/g, '/').includes('/tabs/McpCaptainTab'),
-      },
-      {
         name: 'global-page',
-        priority: 10,
+        priority: 28,
         test: (id: string) => {
           const norm = id.replace(/\\/g, '/');
           return (
@@ -93,9 +74,40 @@ function buildRackWallCodeSplitting() {
             norm.includes('/static/shared/glyphs.tsx') ||
             norm.includes('/static/shared/palette.ts') ||
             norm.includes('/src/core/') ||
-            norm.includes('/src/contracts/') ||
+            (norm.includes('/src/contracts/') && !norm.includes('/src/contracts/mcp.ts')) ||
             norm.includes('/node_modules/zod/')
           );
+        },
+      },
+      {
+        name: 'tab-waves',
+        priority: 20,
+        test: (id: string) => {
+          const norm = id.replace(/\\/g, '/');
+          return (
+            norm.includes('/tabs/WavesTab') ||
+            norm.includes('/static/shared/qrSvg.tsx') ||
+            norm.includes('/static/shared/PortalCutSheetView.tsx') ||
+            norm.includes('/node_modules/qrcode-generator/')
+          );
+        },
+      },
+      {
+        name: 'tab-rma',
+        priority: 20,
+        test: (id: string) => id.replace(/\\/g, '/').includes('/tabs/RmaLotsTab'),
+      },
+      {
+        name: 'tab-logdrift',
+        priority: 20,
+        test: (id: string) => id.replace(/\\/g, '/').includes('/tabs/LogDriftTab'),
+      },
+      {
+        name: 'tab-mcp',
+        priority: 20,
+        test: (id: string) => {
+          const norm = id.replace(/\\/g, '/');
+          return norm.includes('/tabs/McpCaptainTab') || norm.includes('/src/contracts/mcp.ts');
         },
       },
     ],

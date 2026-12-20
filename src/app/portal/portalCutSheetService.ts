@@ -213,6 +213,7 @@ export async function getPortalCutSheet(
   waveId: string;
   jiraIssueKey: string | null;
   status: string;
+  certSha256: string;
   verifiedCount: number;
   totalCount: number;
   assignments: Array<{
@@ -220,6 +221,7 @@ export async function getPortalCutSheet(
     attempt: number;
     assignKind: string;
     scanState: ScanState;
+    chassisType: string;
     coolingClass: string;
     homeCageId: string;
     sourceCageId: string | null;
@@ -234,10 +236,12 @@ export async function getPortalCutSheet(
     wave_id: string;
     wave_status: string;
     jira_issue_key: string | null;
+    cert_sha256: string | null;
     slot_path: string;
     attempt: number;
     assign_kind: string;
     scan_state: ScanState;
+    chassis_type: string;
     cooling_class: string;
     home_cage_id: string;
     source_cage_id: string | null;
@@ -247,7 +251,7 @@ export async function getPortalCutSheet(
     installed_serial_scanned: string | null;
     exception_code: string | null;
   }>(
-    'SELECT w.wave_id, w.status AS wave_status, w.jira_issue_key, a.slot_path, a.attempt, a.assign_kind, a.scan_state, s.cooling_class, s.home_cage_id, a.source_cage_id, a.eta_min, a.pulled_serial_expected, a.assigned_serial, a.installed_serial_scanned, a.exception_code FROM swap_wave w JOIN swap_assignment a ON a.wave_id = w.wave_id JOIN topo_slot s ON s.slot_path = a.slot_path WHERE w.wave_id = ? AND a.attempt = (SELECT MAX(b.attempt) FROM swap_assignment b WHERE b.wave_id = w.wave_id AND b.slot_path = a.slot_path) ORDER BY a.slot_path ASC LIMIT ?',
+    'SELECT w.wave_id, w.status AS wave_status, w.jira_issue_key, w.cert_sha256, a.slot_path, a.attempt, a.assign_kind, a.scan_state, s.chassis_type, s.cooling_class, s.home_cage_id, a.source_cage_id, a.eta_min, a.pulled_serial_expected, a.assigned_serial, a.installed_serial_scanned, a.exception_code FROM swap_wave w JOIN swap_assignment a ON a.wave_id = w.wave_id JOIN topo_slot s ON s.slot_path = a.slot_path WHERE w.wave_id = ? AND a.attempt = (SELECT MAX(b.attempt) FROM swap_assignment b WHERE b.wave_id = w.wave_id AND b.slot_path = a.slot_path) ORDER BY a.slot_path ASC LIMIT ?',
     [waveId],
     200,
   );
@@ -266,6 +270,7 @@ export async function getPortalCutSheet(
       attempt: Number(r.attempt),
       assignKind: String(r.assign_kind),
       scanState: r.scan_state,
+      chassisType: String(r.chassis_type),
       coolingClass: String(r.cooling_class),
       homeCageId: String(r.home_cage_id),
       sourceCageId: r.source_cage_id ? String(r.source_cage_id) : null,
@@ -281,6 +286,7 @@ export async function getPortalCutSheet(
     waveId: String(head.wave_id),
     jiraIssueKey: head.jira_issue_key ? String(head.jira_issue_key) : null,
     status: String(head.wave_status),
+    certSha256: head.cert_sha256 ? String(head.cert_sha256) : '0'.repeat(64),
     verifiedCount,
     totalCount: assignments.length,
     assignments,
@@ -1759,8 +1765,14 @@ export async function reportPortalException(
   const nowDb = params.nowDbMs ?? (await db.nowDbMs());
   const prng = deps.prng ?? createCryptoPrngPort();
 
-  const rows = await db.query<{ wave_status: string; attempt: number; scan_state: ScanState; version: number }>(
-    'SELECT w.status AS wave_status, a.attempt, a.scan_state, a.version FROM swap_wave w JOIN swap_assignment a ON a.wave_id = w.wave_id WHERE w.wave_id = ? AND a.slot_path = ? ORDER BY a.attempt DESC LIMIT 1',
+  const rows = await db.query<{
+    wave_status: string;
+    attempt: number;
+    scan_state: ScanState;
+    exception_code: string | null;
+    version: number;
+  }>(
+    'SELECT w.status AS wave_status, a.attempt, a.scan_state, a.exception_code, a.version FROM swap_wave w JOIN swap_assignment a ON a.wave_id = w.wave_id WHERE w.wave_id = ? AND a.slot_path = ? ORDER BY a.attempt DESC LIMIT 1',
     [params.waveId, params.slotPath],
   );
   const row = rows[0];
@@ -1768,10 +1780,13 @@ export async function reportPortalException(
   if (row.wave_status !== 'ACTIVE') {
     throw new HotswapError('E_WAVE_NOT_ACTIVE', `Wave ${params.waveId} is ${row.wave_status}, not ACTIVE`);
   }
-  if (row.scan_state !== 'RESERVED' && row.scan_state !== 'PULLED_SCANNED') {
+  const canReclassifyException =
+    row.scan_state === 'EXCEPTION' &&
+    (row.exception_code === 'PULLED_MISMATCH' || row.exception_code === 'SUBSTITUTION_REJECTED');
+  if (row.scan_state !== 'RESERVED' && row.scan_state !== 'PULLED_SCANNED' && !canReclassifyException) {
     throw new HotswapError(
       'E_ILLEGAL_TRANSITION',
-      `reportException only legal from RESERVED or PULLED_SCANNED, found ${row.scan_state}`,
+      `reportException only legal from RESERVED, PULLED_SCANNED, or mismatch EXCEPTION, found ${row.scan_state}`,
     );
   }
 
