@@ -1,0 +1,8 @@
+node_modules/
+dist/
+static/rack-wall/dist/
+static/portal-cutsheet/dist/
+docs/schemas/
+migrations/v001_init.expanded.sql
+.env
+*.log

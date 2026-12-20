@@ -1,0 +1,48 @@
+{
+  "name": "hotswap-thermal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HOTSWAP-THERMAL — Zero-egress GPU hot-swap operations, certified min-cost flow spares planning, signed custody ledger, and bidirectional NetBox sync for Atlassian Forge",
+  "type": "module",
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "depcruise": "depcruise src static --config .dependency-cruiser.cjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build:migrations": "tsx migrations/build.ts",
+    "check-manifest": "tsx tools/check-manifest.ts",
+    "check-ddl": "tsx tools/check-ddl.ts",
+    "copy-lint": "tsx tools/copy-lint.ts",
+    "check-custody-deletes": "tsx tools/check-custody-deletes.ts",
+    "mcp-closure-report": "tsx tools/mcp-closure-report.ts",
+    "schemas": "tsx tools/generate-schemas.ts",
+    "build:ui": "tsx tools/build-ui-skeleton.ts",
+    "gates": "npm run typecheck && npm run lint && npm run depcruise && npm run build:migrations && npm run check-manifest && npm run check-ddl && npm run copy-lint && npm run check-custody-deletes && npm run mcp-closure-report && npm run schemas && npm run test"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.1",
+    "@forge/events": "^3.0.13",
+    "@forge/kvs": "^2.1.5",
+    "@forge/llm": "^1.1.2",
+    "@forge/realtime": "^1.0.3",
+    "@forge/resolver": "^2.0.2",
+    "@forge/sql": "^4.0.13",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@forge/bridge": "^7.5.1",
+    "@types/node": "^22.14.0",
+    "dependency-cruiser": "^18.9.1",
+    "eslint": "^10.17.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  }
+}

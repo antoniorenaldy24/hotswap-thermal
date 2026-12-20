@@ -1,0 +1,432 @@
+# HOTSWAP-THERMAL — Production manifest.yml v2.0 (SSOT 01 §2.6)
+# Counts: 9 actions, 9 on rovo:mcp, 5 on rovo:agent, 18 functions, 6 scopes, 2 static webtriggers.
+# Verified by tools/check-manifest.ts AND Atlassian `forge lint` (S0-G01).
+
+modules:
+  sql:
+    - key: main-db
+      engine: mysql
+  llm:
+    - key: main-llm
+      model:
+        - claude
+
+  jira:globalPage:
+    - key: rack-wall-page
+      title: HOTSWAP-THERMAL
+      resource: rack-wall-ui
+      resolver:
+        function: main-resolver
+  jira:issuePanel:
+    - key: wave-custody-panel
+      title: GPU Swap Wave & Custody
+      resource: rack-wall-ui
+      resolver:
+        function: main-resolver
+      icon: resource:rack-wall-ui;icon.svg
+  jira:adminPage:
+    - key: hotswap-admin
+      title: HOTSWAP-THERMAL Setup
+      resource: rack-wall-ui
+      resolver:
+        function: main-resolver
+  jiraServiceManagement:portalRequestDetail:
+    - key: remote-hands-cutsheet
+      title: Remote Hands Cut-Sheet & Serial Scan
+      resource: portal-ui
+      resolver:
+        function: portal-resolver
+
+  jira:workflowValidator:
+    - key: verified-swap-gate
+      name: HOTSWAP Verified Serial Custody Gate
+      description: Blocks wave closure on ordinary Jira transitions until every
+        assignment is VERIFIED with an intact cage custody chain.
+      function: validate-swap-closure
+
+  jira:entityProperty:
+    - key: hotswap-dcim-delta-prop
+      entityType: issue
+      propertyKey: hotswap_dcim
+      values:
+        - path: ackState
+          type: string
+          searchAlias: hotswapAck
+        - path: deltaSeq
+          type: number
+        - path: cageId
+          type: string
+        - path: pendingCount
+          type: number
+
+  action:
+    - key: report-fault
+      name: Report GPU Fault
+      function: mcp-report-fault
+      actionVerb: CREATE
+      description: Classify and record an NVIDIA XID/DCGM/CDU signal idempotently.
+        App-class XIDs 13/31/43 are recorded but never change hardware state.
+      inputs:
+        slotPath:
+          title: Slot Path
+          type: string
+          required: false
+          description: Canonical slot path, e.g. H1.C2.R12.N03.G04
+        xidCode:
+          title: NVIDIA XID Code
+          type: integer
+          required: false
+          description: e.g. 48, 63, 64, 79, 94, 95
+        signalCode:
+          title: Non-XID Signal
+          type: string
+          required: false
+          description: DCGM:THERMAL_VIOLATION | DCGM:POWER_VIOLATION | CDU:FLOW_FAULT |
+            CDU:LEAK
+        gpuUuid:
+          title: GPU UUID
+          type: string
+          required: false
+          description: Observed GPU UUID
+        serial:
+          title: GPU Serial
+          type: string
+          required: false
+          description: Observed serial
+        observedAt:
+          title: Observed (epoch seconds)
+          type: integer
+          required: true
+          description: Unix seconds
+        rawLog:
+          title: Raw Log Text
+          type: string
+          required: false
+          description: dmesg / nvidia-smi -q / dcgmi JSON parsed server-side
+        idempotencyKey:
+          title: Idempotency Key
+          type: string
+          required: false
+          description: <=64 chars; replays return original result
+    - key: parse-nvidia-log
+      name: Parse NVIDIA Log (Dry Run)
+      function: mcp-parse-nvidia-log
+      actionVerb: GET
+      description: Deterministically parse and classify NVIDIA log text without
+        persisting anything.
+      inputs:
+        rawLog:
+          title: Raw Log Text
+          type: string
+          required: true
+          description: <=256 KiB
+    - key: plan-wave
+      name: Plan Optimal Swap Wave
+      function: mcp-plan-wave
+      actionVerb: GET
+      description: Solve compatibility-constrained min-cost flow, compare with greedy,
+        and return an exact-integer dual certificate. With waveId + slotPath,
+        computes a certified 1-fault retry plan for an ACTIVE wave.
+      inputs:
+        scopePath:
+          title: Topology Prefix
+          type: string
+          required: false
+          description: e.g. H1.C2 or H1.C2.R12
+        spareCapMode:
+          title: Spare Capacity Mode
+          type: string
+          required: false
+          description: HARD_STALL (default) | CHECKPOINT_RESTART
+        waveId:
+          title: Retry Wave ULID
+          type: string
+          required: false
+          description: With slotPath, compute certified retry plan for one slot of an
+            ACTIVE wave
+        slotPath:
+          title: Retry Slot Path
+          type: string
+          required: false
+          description: With waveId, target slot for certified retry plan
+    - key: commit-wave
+      name: Commit Swap Wave
+      function: mcp-commit-wave
+      actionVerb: CREATE
+      description: Claim faulted slots, reserve all planned spares via per-cage CAS
+        blocks, and create one JSM wave request (J0-J4). Lost races are
+        re-solved and re-certified.
+      inputs:
+        waveId:
+          title: Wave ULID
+          type: string
+          required: true
+          description: From plan-wave
+        planDigest:
+          title: Plan Digest
+          type: string
+          required: true
+          description: From plan-wave
+        idempotencyKey:
+          title: Idempotency Key
+          type: string
+          required: false
+          description: <=64 chars
+    - key: reserve-spare
+      name: Reserve Optimal Spare
+      function: mcp-reserve-spare
+      actionVerb: UPDATE
+      description: Execute the certified retry plan for one slot of an ACTIVE wave
+        (after a DOA, or to upgrade an EXPEDITE) via CAS, recorded in the
+        custody ledger.
+      inputs:
+        waveId:
+          title: Wave ULID
+          type: string
+          required: true
+          description: ACTIVE wave id
+        slotPath:
+          title: Slot Path
+          type: string
+          required: true
+          description: Slot with a retry plan
+        planDigest:
+          title: Retry Plan Digest
+          type: string
+          required: true
+          description: From plan-wave(waveId, slotPath)
+    - key: where-is-serial
+      name: Trace GPU Serial Custody & Lineage
+      function: mcp-where-is-serial
+      actionVerb: GET
+      description: Current location and state, lineage and RMA history, bay context,
+        and last 10 custody legs with chain verification.
+      inputs:
+        serial:
+          title: Serial
+          type: string
+          required: true
+          description: GPU serial
+    - key: lot-health
+      name: Lot Reliability Posterior
+      function: mcp-lot-health
+      actionVerb: GET
+      description: Beta-Binomial early-failure posterior per lot with k/n and a 95%
+        credible interval.
+      inputs:
+        skuClass:
+          title: SKU Class
+          type: string
+          required: false
+          description: Filter
+        lotId:
+          title: Lot Id
+          type: string
+          required: false
+          description: Filter
+    - key: verify-certificate
+      name: Re-Verify Wave Certificate
+      function: mcp-verify-certificate
+      actionVerb: GET
+      description: Independently re-verify the stored dual optimality certificate and
+        network re-derivation of a wave.
+      inputs:
+        waveId:
+          title: Wave ULID
+          type: string
+          required: true
+          description: Wave id
+    - key: netbox-changeset
+      name: Export NetBox Changeset
+      function: mcp-netbox-changeset
+      actionVerb: GET
+      description: Signed, NetBox-API-shaped PATCH deltas not yet acknowledged since a
+        cursor. Zero egress.
+      inputs:
+        cageId:
+          title: Cage Id
+          type: string
+          required: false
+          description: Filter
+        sinceSeq:
+          title: Since Custody Seq
+          type: integer
+          required: true
+          description: Per-cage cursor; 0 = all pending
+        cursor:
+          title: Opaque Cursor
+          type: string
+          required: false
+          description: Overrides sinceSeq for multi-cage paging
+
+  rovo:mcp:
+    - key: hotswap-thermal-mcp
+      name: HOTSWAP-THERMAL Fleet Tools
+      tools:
+        - report-fault
+        - parse-nvidia-log
+        - plan-wave
+        - commit-wave
+        - reserve-spare
+        - where-is-serial
+        - lot-health
+        - verify-certificate
+        - netbox-changeset
+
+  rovo:agent:
+    - key: cage-captain-agent
+      name: Cage Captain
+      description: GPU fleet SRE copilot that answers only from deterministic HOTSWAP tools.
+      prompt: resource:prompts;cage-captain.md
+      conversationStarters:
+        - Paste an NVIDIA XID log. What failed, and is it the slot or the card?
+        - Plan an optimal swap wave and compare it with greedy
+        - Trace custody and RMA lineage for a serial
+      actions:
+        - parse-nvidia-log
+        - plan-wave
+        - commit-wave
+        - where-is-serial
+        - lot-health
+
+  webtrigger:
+    - key: telemetry-ingest-wt
+      function: wt-telemetry-ingest
+      urlFormat: v2
+      response:
+        type: static
+        outputs:
+          - key: accepted
+            statusCode: 202
+            contentType: application/json
+            body: '{"status":"accepted"}'
+          - key: duplicate
+            statusCode: 200
+            contentType: application/json
+            body: '{"status":"deduped"}'
+          - key: unauthorized
+            statusCode: 401
+            contentType: application/json
+            body: '{"status":"unauthorized"}'
+          - key: invalid
+            statusCode: 400
+            contentType: application/json
+            body: '{"status":"invalid_payload"}'
+          - key: busy
+            statusCode: 503
+            contentType: application/json
+            body: '{"status":"retry_later"}'
+    - key: netbox-ack-wt
+      function: wt-netbox-ack
+      urlFormat: v2
+      response:
+        type: static
+        outputs:
+          - key: acked
+            statusCode: 200
+            contentType: application/json
+            body: '{"status":"acked"}'
+          - key: duplicate
+            statusCode: 200
+            contentType: application/json
+            body: '{"status":"deduped"}'
+          - key: unauthorized
+            statusCode: 401
+            contentType: application/json
+            body: '{"status":"unauthorized"}'
+          - key: invalid
+            statusCode: 400
+            contentType: application/json
+            body: '{"status":"invalid_payload"}'
+
+  consumer:
+    - key: heavy-worker-consumer
+      queue: hotswap-jobs
+      function: async-worker
+  scheduledTrigger:
+    - key: hourly-reaper
+      function: scheduled-reaper
+      interval: hour
+    - key: nightly-detective
+      function: scheduled-detective
+      interval: day
+  trigger:
+    - key: lifecycle-migrate-trigger
+      function: lifecycle-migrate
+      events:
+        - avi:forge:installed:app
+        - avi:forge:upgraded:app
+
+  function:
+    - key: main-resolver
+      handler: resolvers/main.handler
+    - key: portal-resolver
+      handler: resolvers/portal.handler
+    - key: validate-swap-closure
+      handler: validators/swapClosure.validate
+    - key: mcp-report-fault
+      handler: mcp/handlers.reportFault
+    - key: mcp-parse-nvidia-log
+      handler: mcp/handlers.parseNvidiaLog
+    - key: mcp-plan-wave
+      handler: mcp/handlers.planWave
+    - key: mcp-commit-wave
+      handler: mcp/handlers.commitWave
+    - key: mcp-reserve-spare
+      handler: mcp/handlers.reserveSpare
+    - key: mcp-where-is-serial
+      handler: mcp/handlers.whereIsSerial
+    - key: mcp-lot-health
+      handler: mcp/handlers.lotHealth
+    - key: mcp-verify-certificate
+      handler: mcp/handlers.verifyCertificate
+    - key: mcp-netbox-changeset
+      handler: mcp/handlers.netboxChangeset
+    - key: wt-telemetry-ingest
+      handler: triggers/webtrigger.ingestTelemetry
+    - key: wt-netbox-ack
+      handler: triggers/webtrigger.ackNetboxDelta
+    - key: async-worker
+      handler: workers/asyncWorker.handler
+      timeoutSeconds: 900
+    - key: scheduled-reaper
+      handler: workers/reaper.run
+      timeoutSeconds: 900
+    - key: scheduled-detective
+      handler: workers/detective.run
+      timeoutSeconds: 900
+    - key: lifecycle-migrate
+      handler: workers/migrate.run
+
+resources:
+  - key: rack-wall-ui
+    path: static/rack-wall/dist
+  - key: portal-ui
+    path: static/portal-cutsheet/dist
+  - key: prompts
+    path: prompts
+
+app:
+  id: ari:cloud:ecosystem::app/204477de-4a5b-4473-a50e-e91d2c799570
+  runtime:
+    name: nodejs24.x
+  rovo:
+    tag: hotswap
+    description: Deterministic GPU fault triage, certified spares planning, signed
+      serial custody and NetBox sync.
+    keywords:
+      - gpu
+      - datacenter
+      - rma
+      - spares
+      - netbox
+      - dcim
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:servicedesk-request
+    - write:servicedesk-request
+    - storage:app
