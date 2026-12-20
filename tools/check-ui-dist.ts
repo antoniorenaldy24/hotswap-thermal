@@ -41,6 +41,8 @@ const BANNED_CSS_RULES: ReadonlyArray<{ label: string; re: RegExp }> = [
 const ALLOWED_NON_NETWORK_URL_PREFIXES = [
   'http://www.w3.org/',
   'https://www.w3.org/',
+  'http://json-schema.org/',
+  'https://json-schema.org/',
   'https://developer.atlassian.com/',
   'https://go.atlassian.com/',
   'https://support.atlassian.com/',
@@ -230,6 +232,15 @@ export function auditUiDist(repoRoot: string): UiDistAuditResult {
         } else if (kind === 'portal') {
           portalTotalGzipBytes += gzBytes;
         } else if (base.includes('issue-panel') || base.includes('issuepanel')) {
+          rackWallIssuePanelGzipBytes += gzBytes;
+        } else if (
+          base.includes('shared-runtime') ||
+          base.includes('entry-') ||
+          base.includes('rolldown-runtime') ||
+          base.includes('iframe-resizer')
+        ) {
+          // Shared bootstrap + @forge/bridge iframe-resizer loaded by both globalPage and issuePanel (accounted honestly in BOTH budgets!)
+          rackWallGlobalGzipBytes += gzBytes;
           rackWallIssuePanelGzipBytes += gzBytes;
         } else if (
           !base.includes('admin') &&

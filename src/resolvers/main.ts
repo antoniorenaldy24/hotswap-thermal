@@ -17,6 +17,8 @@ import {
   ApproveSubstitutionInputSchema,
   BayTransitionInputSchema,
   CommitWaveInputSchema,
+  DRIFT_VERDICTS,
+  FAULT_AXES,
   GetHallViewInputSchema,
   HotswapError,
   McpConsoleExecuteInputSchema,
@@ -31,6 +33,9 @@ import {
   SlotPathSchema,
   UlidSchema,
   type BayState,
+  type CoolingClass,
+  type DriftVerdict,
+  type FaultAxis,
   type LotStatus,
   type SlotState,
   type SpareCapMode,
@@ -356,7 +361,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           "SELECT batch_id, seed, profile, status, created_at FROM demo_batch WHERE status IN ('SEEDING', 'ACTIVE') ORDER BY created_at DESC LIMIT 1",
         ),
         rt.db.queryLimited<{ fault_axis: string; cnt: number | string }>(
-          "SELECT f.fault_axis, COUNT(DISTINCT f.slot_path) AS cnt FROM fault_event f JOIN topo_slot s ON s.slot_path = f.slot_path WHERE s.slot_state IN ('FAULTED', 'SWAP_IN_PROGRESS', 'WARN') AND f.fault_axis IN ('CARD_HW', 'SLOT_HW', 'FACILITY') GROUP BY f.fault_axis LIMIT ?",
+          "SELECT f.fault_axis, COUNT(DISTINCT f.slot_path) AS cnt FROM fault_event f JOIN topo_slot s ON s.slot_path = f.slot_path WHERE s.slot_state IN ('FAULTED', 'SWAP_IN_PROGRESS', 'WARN') AND f.fault_axis IN ('CARD_HW', 'SLOT_HW', 'UNMAPPED') GROUP BY f.fault_axis LIMIT ?",
           [],
           10,
         ),
@@ -419,7 +424,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           return { sku, onHand, coverDays, explain };
         });
 
-      const openFaultsByAxis: Record<string, number> = { CARD_HW: 0, SLOT_HW: 0, FACILITY: 0 };
+      const openFaultsByAxis: Record<string, number> = { CARD_HW: 0, SLOT_HW: 0, UNMAPPED: 0 };
       for (const r of faultCounts) {
         openFaultsByAxis[String(r.fault_axis)] = Number(r.cnt);
       }
@@ -445,6 +450,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           capacityOfflineRateCentsHr: fleetImpact.totalRateCentsHr,
           capacityOfflineOneTimeCents: fleetImpact.totalCkptPenaltyCents,
           capacityOfflineHeadline: fleetImpact.displayHeadline,
+          capacityOfflineExplain: fleetImpact.explain,
           openFaultsByAxis,
           baysQuarantined: Number(quarBays[0]?.cnt ?? 0),
           lotsOnHold: Number(quarLots[0]?.cnt ?? 0),
@@ -486,12 +492,16 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       }
       const hall = parsed.data.hall;
 
-      const allCageIds = await listAllCageIds(rt.db);
+      const allCages = await listSpareCages(rt.db, 200);
+      const allCageIds = allCages.map((c) => String(c.cage_id)).sort(compareAscii);
       const sb = await rt.authz.checkStageBCages(rt.db, allCageIds, 'BROWSE_PROJECTS', 'FILTER');
 
-      const [slots, allCages, serialsInHall, lots, openDrifts, domMembers, activeWaveSlots] = await Promise.all([
+      const [slots, serialsInHall, lots, openDrifts, domMembers, activeWaveSlots, activeFaultAxes, jobDomains] = await Promise.all([
         rt.db.queryLimited<{
           slot_path: string;
+          row_code: string;
+          rack_path: string;
+          cooling_class: CoolingClass;
           required_sku: string;
           home_cage_id: string;
           installed_sn: string | null;
@@ -499,19 +509,18 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           bay_state: BayState;
           updated_at: number;
         }>(
-          'SELECT slot_path, required_sku, home_cage_id, installed_sn, slot_state, bay_state, updated_at FROM topo_slot WHERE hall = ? ORDER BY slot_path ASC LIMIT ?',
+          'SELECT slot_path, row_code, rack_path, cooling_class, required_sku, home_cage_id, installed_sn, slot_state, bay_state, updated_at FROM topo_slot WHERE hall = ? ORDER BY slot_path ASC LIMIT ?',
           [hall],
           3000,
         ),
-        listSpareCages(rt.db, 200),
         rt.db.queryLimited<{ serial: string; sku_class: string; lot_id: string; card_suspect: number }>(
           "SELECT serial, sku_class, lot_id, card_suspect FROM serial_unit WHERE location_ref LIKE ? LIMIT ?",
           [`slot:${hall}.%`],
           3000,
         ),
         listLotHealths(rt.db, undefined, 500),
-        rt.db.queryLimited<{ slot_path: string }>(
-          "SELECT DISTINCT slot_path FROM drift_finding WHERE resolution = 'OPEN' AND slot_path LIKE ? LIMIT ?",
+        rt.db.queryLimited<{ slot_path: string; verdict: DriftVerdict }>(
+          "SELECT slot_path, verdict FROM drift_finding WHERE resolution = 'OPEN' AND slot_path LIKE ? LIMIT ?",
           [`${hall}.%`],
           3000,
         ),
@@ -525,13 +534,38 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           [`${hall}.%`],
           1000,
         ),
+        rt.db.queryLimited<{ slot_path: string; fault_axis: FaultAxis }>(
+          "SELECT f.slot_path, f.fault_axis FROM fault_event f JOIN topo_slot s ON s.slot_path = f.slot_path WHERE s.hall = ? AND s.slot_state IN ('FAULTED', 'SWAP_IN_PROGRESS', 'WARN') AND f.fault_axis IN ('CARD_HW', 'SLOT_HW', 'UNMAPPED') ORDER BY f.observed_at DESC LIMIT ?",
+          [hall],
+          1000,
+        ),
+        rt.db.queryLimited<{
+          domain_id: string;
+          domain_kind: string;
+          gpu_count: number;
+          replica_gpus: number;
+          rate_cents_gpu_hr: number;
+        }>(
+          "SELECT domain_id, domain_kind, gpu_count, replica_gpus, rate_cents_gpu_hr FROM job_domain WHERE domain_kind <> 'NVLINK' LIMIT ?",
+          [],
+          200,
+        ),
       ]);
 
       const visibleSlots = slots.filter((s) => sb.permittedCages.has(String(s.home_cage_id)));
 
       const serialMap = new Map(serialsInHall.map((u) => [String(u.serial), u]));
       const lotStatusMap = new Map(lots.map((l) => [`${l.sku_class}|${l.lot_id}`, l.status]));
-      const driftSet = new Set(openDrifts.map((d) => String(d.slot_path)));
+      const driftVerdictBySlot = new Map<string, DriftVerdict>();
+      for (const d of openDrifts) {
+        const sp = String(d.slot_path);
+        if (!driftVerdictBySlot.has(sp)) driftVerdictBySlot.set(sp, d.verdict);
+      }
+      const axisBySlot = new Map<string, FaultAxis>();
+      for (const fa of activeFaultAxes) {
+        const sp = String(fa.slot_path);
+        if (!axisBySlot.has(sp)) axisBySlot.set(sp, fa.fault_axis);
+      }
       const inWaveSet = new Set(activeWaveSlots.map((a) => String(a.slot_path)));
       const slotDomainMap = new Map<string, string>();
       for (const m of domMembers) {
@@ -546,6 +580,23 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       const domainToIdx = new Map<string, number>();
 
       const buf = new Uint8Array(visibleSlots.length * 4);
+      const serialSuffixParts: string[] = new Array<string>(visibleSlots.length);
+      const faultAxisCodeChars: string[] = new Array<string>(visibleSlots.length);
+      const driftCodeChars: string[] = new Array<string>(visibleSlots.length);
+      const axisToChar = new Map<FaultAxis, string>(FAULT_AXES.map((a, idx) => [a, String(idx)]));
+      const driftToChar = new Map<DriftVerdict, string>(DRIFT_VERDICTS.map((v, idx) => [v, String(idx)]));
+      const racksMap = new Map<
+        string,
+        {
+          row: string;
+          rack: string;
+          startIdx: number;
+          count: number;
+          cooling: CoolingClass;
+          homeCageId: string;
+          firstSlot: string;
+        }
+      >();
       const legendCounts = {
         HEALTHY: 0,
         WARN: 0,
@@ -568,8 +619,37 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         if (s.bay_state === 'QUARANTINED') legendCounts.BAY_QUARANTINED++;
         if (s.bay_state === 'INSPECTION') legendCounts.BAY_INSPECTION++;
 
-        const hasDrift = driftSet.has(sp);
-        if (hasDrift) legendCounts.DRIFT++;
+        const driftVerdict = driftVerdictBySlot.get(sp);
+        const hasDrift = driftVerdict !== undefined;
+        if (hasDrift) {
+          legendCounts.DRIFT++;
+          driftCodeChars[i] = driftToChar.get(driftVerdict) ?? '.';
+        } else {
+          driftCodeChars[i] = '.';
+        }
+        const ax = axisBySlot.get(sp);
+        faultAxisCodeChars[i] = ax ? (axisToChar.get(ax) ?? '.') : '.';
+
+        const sn = s.installed_sn ? String(s.installed_sn) : '';
+        serialSuffixParts[i] = sn.length >= 5 ? sn.slice(-5) : sn.padStart(5, '-');
+
+        const rkKey = String(s.rack_path);
+        const existingRack = racksMap.get(rkKey);
+        if (existingRack) {
+          existingRack.count++;
+        } else {
+          const rackCode = rkKey.split('.')[2] ?? rkKey;
+          racksMap.set(rkKey, {
+            row: String(s.row_code),
+            rack: rackCode,
+            startIdx: i,
+            count: 1,
+            cooling: s.cooling_class,
+            homeCageId: String(s.home_cage_id),
+            firstSlot: sp,
+          });
+        }
+
         const unit = s.installed_sn ? serialMap.get(String(s.installed_sn)) : undefined;
         const cardSuspect = unit && Number(unit.card_suspect) === 1 ? 1 : 0;
         const inWave = inWaveSet.has(sp) ? 1 : 0;
@@ -642,14 +722,29 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           onHandBySku: cageSparesMap.get(String(c.cage_id)) ?? {},
         }));
 
+      const domainRateLookup = new Map<string, number>();
+      for (const jd of jobDomains) {
+        const gpus =
+          jd.domain_kind === 'SYNC_TRAIN'
+            ? Number(jd.gpu_count)
+            : Math.max(1, Number(jd.replica_gpus));
+        domainRateLookup.set(String(jd.domain_id), gpus * Number(jd.rate_cents_gpu_hr));
+      }
+      const domainRatesCentsHr = domains.map((d) => (d ? (domainRateLookup.get(d) ?? 0) : 0));
+
       return {
         ok: true,
         hall,
         version,
         slotCount: visibleSlots.length,
         cells: Buffer.from(buf).toString('base64'),
+        serialSuffixes: serialSuffixParts.join(''),
+        racks: [...racksMap.values()],
+        faultAxisCodes: faultAxisCodeChars.join(''),
+        driftCodes: driftCodeChars.join(''),
         skus,
         domains,
+        domainRatesCentsHr,
         legendCounts,
         cages: hallCages,
         ...(sb.filteredCages.length > 0 ? { filteredCages: sb.filteredCages } : {}),
@@ -1122,7 +1217,14 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
             },
           );
           const { rawPlan: _omit, ...planSummary } = res.plan;
-          return { ok: true as const, cascade: res.cascade, plan: planSummary };
+          return {
+            ok: true as const,
+            cascade: res.cascade,
+            plan: {
+              ...planSummary,
+              greedyAssignments: res.plan.rawPlan.greedy.assignments,
+            },
+          };
         },
       });
     },

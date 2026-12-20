@@ -287,16 +287,22 @@ describe('WP-09: Main & Portal Resolvers (TB-2 / TB-3 Isolation, Packed Rack Wal
     expect(setupRes.webtriggerUrls.telemetryIngest).toContain('telemetry-ingest-wt');
     expect(setupRes.publicKeys.custody.length).toBeGreaterThanOrEqual(1);
 
-    // 3. `getBootstrap` & packed `getHallView` (2,048 GPUs <= 64 KiB, exact 4-byte binary cells)
+    // 3. `getBootstrap` (incl. B7 `permissions.ADMINISTER`) & packed `getHallView` (2,048 GPUs <= 64 KiB, exact 4-byte binary cells)
     const boot = await nonAdminMain.getBootstrap();
     expect(boot.ok).toBe(true);
     expect(boot.configured).toBe(true);
+    expect(boot.permissions?.ADMINISTER).toBe(false);
     expect(boot.kpi?.baysQuarantined).toBeGreaterThanOrEqual(0);
     expect(JSON.stringify(boot)).not.toContain(hmacRot.secretOnce);
+
+    const adminBoot = await adminMain.getBootstrap();
+    expect(adminBoot.permissions?.ADMINISTER).toBe(true);
 
     const hallView = await nonAdminMain.getHallView({ payload: { hall: 'H1' } });
     expect(hallView.ok).toBe(true);
     expect(hallView.slotCount).toBe(2048);
+    expect(hallView.driftCodes?.length).toBe(2048);
+    expect(hallView.faultAxisCodes?.length).toBe(2048);
     const decoded = Buffer.from(hallView.cells, 'base64');
     expect(decoded.byteLength).toBe(2048 * 4); // exact 4 bytes/cell (`05` §6.3)
     expect(Buffer.byteLength(JSON.stringify(hallView), 'utf8')).toBeLessThan(64 * 1024);

@@ -1,0 +1,584 @@
+/*
+ * HOTSWAP-THERMAL — Global Page "Drawing Set" Layout & 60fps Rack Wall Styles (`UI-D1`, `UI-D2`, `UI-D5`, `UI-D6`).
+ * Fixed non-occluding grid: Masthead (52px) + KPI Ledger (~64px) + Unoccluded Stage + Push Drawer (420px) + Ticker (28px).
+ * Zero shadows, zero blurs, zero gradients, zero floating HUD occlusion, zero idle animations.
+ */
+
+.hs-shell {
+  display: grid;
+  grid-template-rows: var(--hs-masthead-h) auto minmax(460px, 1fr) var(--hs-ticker-h);
+  min-block-size: 640px;
+  block-size: 100dvb;
+  inline-size: 100%;
+  background: var(--hs-bg-0);
+  color: var(--hs-text-1);
+  overflow: clip;
+}
+
+/* 1. Masthead (52px fixed drafting title block + 5 sheet tabs + search + capability chips) */
+.hs-masthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px;
+  background: var(--hs-bg-1);
+  border-block-end: 1px solid var(--hs-line);
+  min-inline-size: 0;
+}
+
+.hs-title-block {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-inline-end: 12px;
+  border-inline-end: 1px solid var(--hs-line);
+  min-inline-size: 0;
+  flex-shrink: 0;
+}
+
+.hs-wordmark {
+  margin: 0;
+  font-family: var(--hs-font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--hs-text-1);
+}
+
+.hs-sheet-stamp {
+  display: flex;
+  gap: 8px;
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--hs-text-2);
+}
+
+.hs-tabs {
+  display: flex;
+  align-items: stretch;
+  block-size: 100%;
+  gap: 2px;
+  min-inline-size: 0;
+  overflow-x: auto;
+}
+
+.hs-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  background: transparent;
+  color: var(--hs-text-2);
+  font-family: var(--hs-font-mono);
+  font-size: var(--hs-fs-11);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hs-tab:hover {
+  color: var(--hs-text-1);
+  background: var(--hs-bg-2);
+}
+
+.hs-tab[aria-selected='true'] {
+  color: var(--hs-optimal);
+  border-block-end-color: var(--hs-optimal);
+  background: var(--hs-bg-0);
+}
+
+.hs-masthead-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hs-search-box {
+  inline-size: 178px;
+}
+
+.hs-cap-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hs-csp-chip {
+  padding: 2px 6px;
+  background: var(--hs-bg-2);
+  color: var(--hs-fault);
+  border: 1px solid var(--hs-fault);
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+/* 2. Architectural KPI Ledger Strip (~64px opaque hairline cells) */
+.hs-kpi-ledger {
+  display: grid;
+  grid-template-columns: minmax(290px, 1.85fr) repeat(5, minmax(120px, 1fr));
+  background: var(--hs-bg-1);
+  border-block-end: 1px solid var(--hs-line);
+}
+
+.hs-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 7px 12px;
+  border-inline-end: 1px solid var(--hs-line);
+  min-inline-size: 0;
+}
+
+.hs-kpi-cell:last-child {
+  border-inline-end: 0;
+}
+
+.hs-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hs-kpi-value-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hs-kpi-sub {
+  font-family: var(--hs-font-mono);
+  font-size: 11px;
+  color: var(--hs-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.hs-cover-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.hs-cover-pill {
+  font-family: var(--hs-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 4px;
+  border: 1px solid var(--hs-line);
+  background: var(--hs-bg-0);
+}
+
+.hs-cover-pill[data-severity='warn'] {
+  color: var(--hs-warn);
+  border-color: var(--hs-warn);
+}
+
+.hs-cover-pill[data-severity='crit'] {
+  color: var(--hs-fault);
+  border-color: var(--hs-fault);
+}
+
+/* 3. Workspace: Unoccluded Stage + Push Right Drawer (420px, UI-D2) */
+.hs-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 0px;
+  min-block-size: 0;
+  overflow: clip;
+  position: relative;
+}
+
+.hs-workspace[data-drawer-open='true'] {
+  grid-template-columns: minmax(0, 1fr) var(--hs-drawer-w);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hs-workspace {
+    transition: grid-template-columns var(--hs-dur-mid) var(--hs-ease);
+  }
+}
+
+.hs-stage-col {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  background: var(--hs-bg-0);
+}
+
+/* Command Toolbar (opaque drafting strip above wall, zero overlap with GPUs) */
+.hs-cmd-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--hs-bg-1);
+  border-block-end: 1px solid var(--hs-line);
+}
+
+.hs-cmd-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hs-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 12px;
+  background: var(--hs-bg-0);
+  border-block-end: 1px solid var(--hs-line);
+}
+
+.hs-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  min-block-size: 24px;
+  background: var(--hs-bg-1);
+  color: var(--hs-text-2);
+  border: 1px solid var(--hs-line);
+  border-radius: 2px;
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.hs-filter-chip[aria-pressed='true'] {
+  background: var(--hs-bg-2);
+  color: var(--hs-optimal);
+  border-color: var(--hs-optimal);
+}
+
+.hs-filter-count {
+  color: var(--hs-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 60fps Rack Wall Viewport */
+.hs-wall-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: clip;
+  background: var(--hs-bg-0);
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.hs-wall-viewport[data-panning='true'] {
+  cursor: grabbing;
+}
+
+.hs-wall-tilt-layer {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 56%;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hs-wall-tilt-layer {
+    transition: transform var(--hs-dur-mid) var(--hs-ease);
+  }
+  .hs-wall-tilt-layer[data-tilted='true'] {
+    transform: perspective(1280px) rotateX(44deg) scale(0.92);
+  }
+}
+
+.hs-wall-canvas {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.hs-wall-svg {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* Right-edge Cage Docks layer aligned strictly to world-space band dock anchors (`M3`) */
+.hs-cage-docks-bar {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.hs-cage-dock-card {
+  position: absolute;
+  inset-inline-end: 8px;
+  inline-size: 132px;
+  transform: translateY(-50%);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  background: var(--hs-bg-1);
+  border: 1px solid var(--hs-line-strong);
+  border-radius: 2px;
+}
+
+.hs-cage-dock-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Hover Dimension-Line Callout (Drawing Set style, UI-D1) */
+.hs-callout {
+  position: absolute;
+  z-index: 40;
+  pointer-events: none;
+  min-inline-size: 210px;
+  max-inline-size: 280px;
+  padding: 8px 10px;
+  background: var(--hs-bg-1);
+  border: 1px solid var(--hs-optimal);
+  border-radius: 2px;
+}
+
+.hs-callout-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin-block-start: 4px;
+  font-size: 11px;
+}
+
+/* Arrow morph animation (only changed arrows animate; dashed/dotted strokes NEVER overridden — B6) */
+@media (prefers-reduced-motion: no-preference) {
+  .hs-arrow-diff {
+    stroke-dasharray: 1200;
+    stroke-dashoffset: 1200;
+    animation: hs-arrow-draw var(--hs-dur-hero) var(--hs-ease) forwards;
+  }
+  @keyframes hs-arrow-draw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  .hs-arrow-diff-dashed {
+    opacity: 0;
+    animation: hs-arrow-fade var(--hs-dur-hero) var(--hs-ease) forwards;
+  }
+  @keyframes hs-arrow-fade {
+    to {
+      opacity: 1;
+    }
+  }
+}
+
+.hs-causality-leader {
+  position: fixed;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  z-index: 500;
+}
+
+/* Push Right Drawer (420px, opaque, 1px hairline rule) */
+.hs-drawer {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  background: var(--hs-bg-1);
+  border-inline-start: 1px solid var(--hs-line-strong);
+  overflow: clip;
+}
+
+.hs-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--hs-bg-2);
+  border-block-end: 1px solid var(--hs-line);
+}
+
+.hs-drawer-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hs-section {
+  border: 1px solid var(--hs-line);
+  background: var(--hs-bg-0);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hs-section-title {
+  margin: 0;
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--hs-text-2);
+}
+
+.hs-metric-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.hs-metric-box {
+  border: 1px solid var(--hs-line);
+  background: var(--hs-bg-1);
+  padding: 8px;
+}
+
+.hs-fault-item {
+  padding: 6px 8px;
+  border: 1px solid var(--hs-line);
+  background: var(--hs-bg-1);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hs-fault-item[data-ignored='true'] {
+  opacity: 0.65;
+}
+
+.hs-strike {
+  text-decoration: line-through;
+  color: var(--hs-text-3);
+}
+
+/* Reduced-cost log histogram bars */
+.hs-hist-row {
+  display: grid;
+  grid-template-columns: 78px 1fr 48px;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+}
+
+.hs-hist-track {
+  block-size: 8px;
+  background: var(--hs-bg-2);
+  border: 1px solid var(--hs-line);
+}
+
+.hs-hist-fill {
+  block-size: 100%;
+  background: var(--hs-optimal);
+}
+
+.hs-hist-fill[data-viol='true'] {
+  background: var(--hs-fault);
+}
+
+/* Virtualized Potentials Table viewport */
+.hs-virt-potentials {
+  block-size: 196px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--hs-line);
+  background: var(--hs-bg-1);
+}
+
+/* Toast banner for Bay Quarantine alerts */
+.hs-toast-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  background: var(--hs-bg-2);
+  border-block-end: 1px solid var(--hs-bay);
+  color: var(--hs-text-1);
+  font-size: 12px;
+}
+
+/* 4. Bottom Event Ticker (28px fixed) */
+.hs-ticker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  background: var(--hs-bg-1);
+  border-block-start: 1px solid var(--hs-line);
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.hs-ticker-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline-end: 10px;
+  border-inline-end: 1px solid var(--hs-line);
+  color: var(--hs-text-2);
+}
+
+/* Secondary surface layouts (IssuePanel / AdminPage — ZERO vh units for auto-sized iframes!) */
+.hs-panel-surface {
+  padding: 12px;
+  background: var(--hs-bg-0);
+  color: var(--hs-text-1);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hs-banner {
+  padding: 10px 12px;
+  border: 1px solid var(--hs-line-strong);
+  background: var(--hs-bg-1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+@media (max-width: 1179px) {
+  .hs-kpi-ledger {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .hs-workspace[data-drawer-open='true'] {
+    grid-template-columns: minmax(0, 1fr) 360px;
+  }
+}

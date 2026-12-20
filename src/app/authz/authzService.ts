@@ -22,6 +22,7 @@ export interface StageAContext {
   permissions: {
     BROWSE_PROJECTS: boolean;
     EDIT_ISSUES: boolean;
+    ADMINISTER: boolean;
   };
   checks: AuthzCheckRecord[];
 }
@@ -97,7 +98,7 @@ export class AuthzSession {
     const t0 = this.nowMs();
     let permRes: Awaited<ReturnType<JiraRestClient['getMyPermissions']>>;
     try {
-      permRes = await this.jira.getMyPermissions(['BROWSE_PROJECTS', 'EDIT_ISSUES'], opsProjectKey);
+      permRes = await this.jira.getMyPermissions(['BROWSE_PROJECTS', 'EDIT_ISSUES', 'ADMINISTER'], opsProjectKey);
     } catch (err) {
       if (err instanceof HotswapError) throw err;
       throw new HotswapError('E_AUTHZ_CHECK_FAILED', 'Jira mypermissions request failed');
@@ -114,6 +115,7 @@ export class AuthzSession {
 
     const canBrowse = Boolean(permRes.permissions.BROWSE_PROJECTS?.havePermission);
     const canEdit = Boolean(permRes.permissions.EDIT_ISSUES?.havePermission);
+    const canAdmin = Boolean(permRes.permissions.ADMINISTER?.havePermission);
     const granted = requiredPerm === 'EDIT_ISSUES' ? canEdit : canBrowse;
     const checks: AuthzCheckRecord[] = [
       { project: opsProjectKey, permission: requiredPerm, ok: granted, ms: permMs },
@@ -135,7 +137,7 @@ export class AuthzSession {
     this.stageACache = {
       accountId: meRes.accountId,
       opsProjectKey,
-      permissions: { BROWSE_PROJECTS: canBrowse, EDIT_ISSUES: canEdit },
+      permissions: { BROWSE_PROJECTS: canBrowse, EDIT_ISSUES: canEdit, ADMINISTER: canAdmin },
       checks,
     };
     return this.stageACache;

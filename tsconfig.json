@@ -17,5 +17,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts", "tools/**/*.ts", "migrations/**/*.ts", "tests/**/*.ts"],
-  "exclude": ["node_modules", "dist", "static/**/dist"]
+  "exclude": ["node_modules", "dist", "static/**/dist", "tests/ui/wp11_*.test.ts"]
 }

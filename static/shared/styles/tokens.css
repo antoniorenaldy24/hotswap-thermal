@@ -1,0 +1,573 @@
+/*
+ * HOTSWAP-THERMAL — "Drawing Set" Engineering Sheet Design System (SSOT 05 §6.0 UI-D1..D8 & §6.1)
+ * Strict architectural rules:
+ * - Opaque surfaces + 1px hairline borders only.
+ * - ZERO shadows, blurs, glows, gradients, glassmorphism, or idle animations.
+ * - Motion opts in via @media (prefers-reduced-motion: no-preference) and runs only on real events.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces & Hairlines */
+  --hs-bg-0: #0B0F14;
+  --hs-bg-1: #111821;
+  --hs-bg-2: #18212C;
+  --hs-bg-3: #1E2936;
+  --hs-line: #243041;
+  --hs-line-strong: #37475E;
+
+  /* Typography contrast (WCAG 2.2 AA >= 7:1 primary, >= 4.5:1 secondary) */
+  --hs-text-1: #E6EDF3;
+  --hs-text-2: #9FB0C3;
+  --hs-text-3: #6B7C8F;
+
+  /* Achromatic Healthy & State Hues (UI-D4) */
+  --hs-ok: #1B232D;
+  --hs-ok-stroke: #263241;
+  --hs-warn: #E3B341;
+  --hs-fault: #F0603C;
+  --hs-bay: #D16BD6;
+  --hs-swap: #E6EDF3;
+  --hs-empty: #3A4656;
+  --hs-optimal: #56D4F5;
+  --hs-greedy: #9FB0C3;
+  --hs-verified: #57D28A;
+
+  /* Drift Verdicts */
+  --hs-drift-stale: #F2CC60;
+  --hs-drift-unrecorded: #F59E42;
+  --hs-drift-walkdown: #E5534B;
+  --hs-drift-conflict: #FF7AB2;
+  --hs-drift-unobserved: #5B6B7F;
+
+  /* Type Superfamily (UI-D3) */
+  --hs-font-sans: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  --hs-font-cond: 'IBM Plex Sans Condensed', 'IBM Plex Sans', system-ui, sans-serif;
+  --hs-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* Type Scale: 11 / 13 / 16 / 24 / 56 / 88 px */
+  --hs-fs-11: 11px;
+  --hs-fs-13: 13px;
+  --hs-fs-16: 16px;
+  --hs-fs-24: 24px;
+  --hs-fs-56: 56px;
+  --hs-fs-88: 88px;
+
+  /* Motion Grammar (UI-D6) */
+  --hs-dur-fast: 120ms;
+  --hs-dur-mid: 240ms;
+  --hs-dur-hero: 600ms;
+  --hs-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Fixed Sheet Geometry (UI-D2) */
+  --hs-masthead-h: 52px;
+  --hs-ticker-h: 28px;
+  --hs-drawer-w: 420px;
+}
+
+/* Light-safe variant for Issue Panel, Admin Page & JSM Portal when host theme is light */
+[data-hs-theme='light'] {
+  color-scheme: light;
+  --hs-bg-0: #F6F8FA;
+  --hs-bg-1: #FFFFFF;
+  --hs-bg-2: #EEF2F6;
+  --hs-bg-3: #E2E8F0;
+  --hs-line: #CBD5E1;
+  --hs-line-strong: #94A3B8;
+  --hs-text-1: #0F172A;
+  --hs-text-2: #334155;
+  --hs-text-3: #475569;
+  --hs-ok: #E2E8F0;
+  --hs-ok-stroke: #CBD5E1;
+  --hs-warn: #A16207;
+  --hs-fault: #C2410C;
+  --hs-bay: #9333EA;
+  --hs-swap: #0F172A;
+  --hs-empty: #94A3B8;
+  --hs-optimal: #0284C7;
+  --hs-greedy: #475569;
+  --hs-verified: #15803D;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--hs-bg-0);
+  color: var(--hs-text-1);
+  font-family: var(--hs-font-sans);
+  font-size: var(--hs-fs-13);
+  line-height: 1.45;
+  font-size-adjust: from-font;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* Accessible focus ring using outline (never box-shadow — UI-D1 & WCAG 2.4.7) */
+:where(button, a, input, select, textarea, [tabindex='0']):focus-visible {
+  outline: 2px solid var(--hs-optimal);
+  outline-offset: 2px;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.hs-skip-link {
+  position: fixed;
+  inset-block-start: 4px;
+  inset-inline-start: 4px;
+  z-index: 999;
+  padding: 6px 10px;
+  background: var(--hs-bg-2);
+  color: var(--hs-optimal);
+  border: 1px solid var(--hs-optimal);
+  text-decoration: none;
+  font-family: var(--hs-font-mono);
+  font-size: var(--hs-fs-11);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+/* Drafting Typography Utilities */
+.hs-mono {
+  font-family: var(--hs-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hs-cond {
+  font-family: var(--hs-font-cond);
+}
+
+.hs-meta {
+  font-family: var(--hs-font-mono);
+  font-size: var(--hs-fs-11);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--hs-text-2);
+}
+
+.hs-num-hero {
+  font-family: var(--hs-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hs-fs-24);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.hs-num-display {
+  font-family: var(--hs-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hs-fs-56);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.hs-num-monument {
+  font-family: var(--hs-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--hs-fs-88);
+  font-weight: 600;
+  line-height: 0.95;
+  letter-spacing: -0.04em;
+}
+
+/* Hairline Controls */
+.hs-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 28px;
+  padding: 4px 10px;
+  background: var(--hs-bg-2);
+  color: var(--hs-text-1);
+  border: 1px solid var(--hs-line-strong);
+  border-radius: 2px;
+  font-size: var(--hs-fs-11);
+  font-family: var(--hs-font-mono);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hs-btn:hover:not(:disabled) {
+  background: var(--hs-bg-3);
+  border-color: var(--hs-text-2);
+}
+
+.hs-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hs-btn-primary {
+  background: var(--hs-bg-2);
+  color: var(--hs-optimal);
+  border-color: var(--hs-optimal);
+}
+
+.hs-btn-primary:hover:not(:disabled) {
+  background: var(--hs-bg-3);
+}
+
+.hs-btn-danger {
+  color: var(--hs-fault);
+  border-color: var(--hs-fault);
+}
+
+.hs-btn-verified {
+  color: var(--hs-verified);
+  border-color: var(--hs-verified);
+}
+
+.hs-btn-active {
+  background: var(--hs-bg-3);
+  color: var(--hs-optimal);
+  border-color: var(--hs-optimal);
+}
+
+.hs-btn-icon {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 2px 6px;
+}
+
+.hs-input {
+  min-block-size: 28px;
+  padding: 4px 8px;
+  background: var(--hs-bg-0);
+  color: var(--hs-text-1);
+  border: 1px solid var(--hs-line-strong);
+  border-radius: 2px;
+  font-family: var(--hs-font-mono);
+  font-size: var(--hs-fs-11);
+}
+
+.hs-input::placeholder {
+  color: var(--hs-text-3);
+}
+
+/* Status Chips (Hairline, Achromatic Chrome + Active State Color) */
+.hs-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 1px solid var(--hs-line);
+  border-radius: 2px;
+  background: var(--hs-bg-1);
+  color: var(--hs-text-2);
+  font-family: var(--hs-font-mono);
+  font-size: var(--hs-fs-11);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hs-chip-ok {
+  color: var(--hs-verified);
+  border-color: var(--hs-verified);
+}
+
+.hs-chip-warn {
+  color: var(--hs-warn);
+  border-color: var(--hs-warn);
+}
+
+.hs-chip-fault {
+  color: var(--hs-fault);
+  border-color: var(--hs-fault);
+}
+
+.hs-chip-bay {
+  color: var(--hs-bay);
+  border-color: var(--hs-bay);
+}
+
+.hs-chip-opt {
+  color: var(--hs-optimal);
+  border-color: var(--hs-optimal);
+}
+
+/* Segmented Control */
+.hs-seg {
+  display: inline-flex;
+  border: 1px solid var(--hs-line-strong);
+  border-radius: 2px;
+  background: var(--hs-bg-0);
+}
+
+.hs-seg-btn {
+  border: 0;
+  border-inline-end: 1px solid var(--hs-line);
+  background: transparent;
+  color: var(--hs-text-2);
+  padding: 3px 8px;
+  min-block-size: 24px;
+  font-family: var(--hs-font-mono);
+  font-size: var(--hs-fs-11);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.hs-seg-btn:last-child {
+  border-inline-end: 0;
+}
+
+.hs-seg-btn[aria-pressed='true'] {
+  background: var(--hs-bg-2);
+  color: var(--hs-optimal);
+}
+
+/* Native <dialog> Drawing-Set Modal (UI-D1: 1px hairline, opaque, zero box-shadow) */
+dialog.hs-dialog {
+  padding: 0;
+  background: var(--hs-bg-1);
+  color: var(--hs-text-1);
+  border: 1px solid var(--hs-line-strong);
+  border-radius: 2px;
+  max-inline-size: min(760px, 94vw);
+  inline-size: 100%;
+  max-block-size: 86%;
+  overflow: auto;
+}
+
+dialog.hs-dialog::backdrop {
+  background: rgba(11, 15, 20, 0.82);
+}
+
+.hs-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-block-end: 1px solid var(--hs-line);
+  background: var(--hs-bg-2);
+}
+
+.hs-dialog-body {
+  padding: 14px;
+}
+
+/* INV-15 Explainability Toggletip Popover */
+.hs-explain-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.hs-explain-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 20px;
+  min-block-size: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--hs-line);
+  border-radius: 2px;
+  background: var(--hs-bg-0);
+  color: var(--hs-text-2);
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.hs-explain-trigger:hover,
+.hs-explain-trigger[aria-expanded='true'] {
+  border-color: var(--hs-optimal);
+  color: var(--hs-optimal);
+}
+
+.hs-explain-panel {
+  position: fixed;
+  z-index: 600;
+  inline-size: min(400px, 92vw);
+  max-block-size: 380px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--hs-bg-1);
+  border: 1px solid var(--hs-optimal);
+  border-radius: 2px;
+  padding: 12px;
+  color: var(--hs-text-1);
+}
+
+.hs-explain-formula {
+  margin: 6px 0 8px;
+  padding: 6px 8px;
+  background: var(--hs-bg-0);
+  border: 1px solid var(--hs-line);
+  font-family: var(--hs-font-mono);
+  font-size: var(--hs-fs-11);
+  color: var(--hs-optimal);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hs-explain-kv {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 10px;
+  margin: 6px 0;
+  font-size: var(--hs-fs-11);
+}
+
+.hs-explain-kv dt {
+  color: var(--hs-text-2);
+}
+
+.hs-explain-kv dd {
+  margin: 0;
+  font-family: var(--hs-font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+/* Isometric Schematic Chassis Cutaway */
+.hs-chassis-figure {
+  margin: 0;
+  border: 1px solid var(--hs-line);
+  background: var(--hs-bg-0);
+  padding: 8px;
+}
+
+.hs-chassis-svg {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+}
+
+.hs-chassis-tray {
+  transform: translate(0, 0);
+}
+
+.hs-chassis-tray[data-slid='true'] {
+  transform: translate(-12px, 7px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hs-chassis-tray {
+    transition: transform var(--hs-dur-mid) var(--hs-ease);
+  }
+}
+
+.hs-chassis-caption {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 6px;
+  padding-block-start: 6px;
+  border-block-start: 1px solid var(--hs-line);
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--hs-text-2);
+}
+
+/* Guilloche Certificate Seal */
+.hs-seal-figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.hs-seal-svg {
+  display: block;
+}
+
+.hs-seal-seg {
+  transform: translate(0, 0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hs-seal-seg {
+    transition: transform var(--hs-dur-mid) var(--hs-ease), stroke var(--hs-dur-fast) var(--hs-ease), opacity var(--hs-dur-fast) var(--hs-ease);
+  }
+}
+
+/* Dense Engineering Tables */
+.hs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--hs-font-cond);
+  font-size: 12px;
+}
+
+.hs-table th,
+.hs-table td {
+  padding: 5px 8px;
+  border-block-end: 1px solid var(--hs-line);
+  text-align: start;
+  vertical-align: top;
+}
+
+.hs-table th {
+  font-family: var(--hs-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--hs-text-2);
+  background: var(--hs-bg-1);
+  position: sticky;
+  inset-block-start: 0;
+}
+
+.hs-table td.hs-num,
+.hs-table th.hs-num {
+  text-align: end;
+  font-family: var(--hs-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hs-copy-fallback-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 4px;
+}
+
+.hs-copy-fallback-input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  padding: 3px 6px;
+  background: var(--hs-bg-0);
+  border: 1px solid var(--hs-optimal);
+  font-family: var(--hs-font-mono);
+  font-size: 11px;
+  color: var(--hs-text-1);
+}

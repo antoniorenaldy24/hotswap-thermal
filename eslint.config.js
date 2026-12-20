@@ -17,7 +17,7 @@ export default [
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['src/**/*.ts', 'tools/**/*.ts', 'migrations/**/*.ts', 'tests/**/*.ts'],
+    files: ['src/**/*.ts', 'tools/**/*.ts', 'migrations/**/*.ts', 'tests/**/*.ts', 'tests/**/*.tsx', 'static/**/*.ts', 'static/**/*.tsx'],
     plugins: {
       hotswap: hotswapPlugin,
     },
@@ -27,16 +27,16 @@ export default [
       'hotswap/no-raw-sql-interp': 'error',
     },
   },
-  // INV-01: Zero external fetch anywhere in src/** (Jira calls use requestJira only inside src/platform/jira/**)
+  // INV-01: Zero external fetch anywhere in src/** or static/** (Jira calls use requestJira only inside src/platform/jira/**)
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.ts', 'static/**/*.ts', 'static/**/*.tsx'],
     ignores: ['src/platform/jira/**/*.ts'],
     rules: {
       'no-restricted-globals': [
         'error',
         {
           name: 'fetch',
-          message: 'INV-01 Zero Egress: fetch() is forbidden; use injected Jira ports (requestJira only).',
+          message: 'INV-01 Zero Egress: fetch() is forbidden; use injected Jira ports or @forge/bridge invoke().',
         },
       ],
     },
