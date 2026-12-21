@@ -202,6 +202,36 @@ describe('WP-04 Migrations, DbClient, SQL Governor & Repositories (T-DB-01..12, 
       code: 'E_VALIDATION',
     });
 
+    // queryLimited rewrites trailing LIMIT ? to a validated integer literal (TiDB / Forge SQL compatibility)
+    const capturedQueries: Array<{ sql: string; params: readonly unknown[] }> = [];
+    const spyDb = new DbClient({
+      driver: {
+        async query<T extends object>(statement: string, params: readonly unknown[]): Promise<T[]> {
+          capturedQueries.push({ sql: statement, params });
+          return [];
+        },
+        async execute() {
+          return {
+            affectedRows: 0,
+            fieldCount: 0,
+            info: '',
+            insertId: 0,
+            serverStatus: 0,
+            warningStatus: 0,
+          };
+        },
+        async executeDDL() {},
+      },
+      clock: h.clock,
+    });
+    await spyDb.queryLimited('SELECT cfg_key FROM app_config WHERE cfg_key > ? ORDER BY cfg_key ASC LIMIT ?', ['a'], 25);
+    expect(capturedQueries).toEqual([
+      {
+        sql: 'SELECT cfg_key FROM app_config WHERE cfg_key > ? ORDER BY cfg_key ASC LIMIT 25',
+        params: ['a'],
+      },
+    ]);
+
     // Deadline enforcement
     h.clock.advanceMs(6_000);
     await expect(db.query('SELECT 1')).rejects.toMatchObject({ code: 'E_TIMEOUT' });
@@ -247,6 +277,8 @@ describe('WP-04 Migrations, DbClient, SQL Governor & Repositories (T-DB-01..12, 
       },
     );
     expect(isDuplicateKeyError(errForgeDup)).toBe(true);
+    expect(mapSqlError(errForgeDup).message).toContain('ER_DUP_ENTRY');
+    expect(mapSqlError(errForgeDup).message).toContain('custody_leg.PRIMARY');
     expect(isDuplicateKeyError(new Error('invalid primary key syntax'))).toBe(false);
     expect(DbClient).toBeDefined();
   });

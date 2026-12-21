@@ -944,13 +944,27 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
             <div class="hs-panel-surface">
               <div class="hs-meta">Initializing HOTSWAP-THERMAL fleet state…</div>
             </div>
+          ) : loadError && !bootstrap ? (
+            <div class="hs-panel-surface">
+              <div class="hs-banner">
+                <div>
+                  <div class="hs-meta">BOOTSTRAP FAILED</div>
+                  <div style={{ fontSize: '14px', fontWeight: 600 }}>
+                    Unable to load fleet state from Forge backend. Retry or verify Jira Settings (gear icon) → Apps → HOTSWAP-THERMAL Setup.
+                  </div>
+                </div>
+                <button type="button" class="hs-btn hs-btn-primary" onClick={() => void fetchData(activeHall)}>
+                  Retry Bootstrap
+                </button>
+              </div>
+            </div>
           ) : !bootstrap?.configured ? (
             <div class="hs-panel-surface">
               <div class="hs-banner">
                 <div>
                   <div class="hs-meta">SETUP REQUIRED</div>
                   <div style={{ fontSize: '14px', fontWeight: 600 }}>
-                    Open Jira → Apps → HOTSWAP-THERMAL Setup to configure Ops Project, Keys, and Seed the 2,048-GPU Hall.
+                    Open Jira Settings (gear icon) → Apps → HOTSWAP-THERMAL Setup to configure Ops Project, Keys, and Seed the 2,048-GPU Hall.
                   </div>
                 </div>
                 <button type="button" class="hs-btn hs-btn-primary" onClick={() => void fetchData(activeHall)}>

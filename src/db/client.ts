@@ -143,6 +143,27 @@ export function isDuplicateKeyError(err: unknown): boolean {
   return false;
 }
 
+function extractForgeSqlDetail(err: ForgeSQLAPIError): string {
+  const ctx = err.context;
+  if (!ctx || typeof ctx !== 'object') return err.message;
+  const rec = ctx as Record<string, unknown>;
+  const debug = rec.debug && typeof rec.debug === 'object' ? (rec.debug as Record<string, unknown>) : null;
+  const parts: string[] = [err.message];
+  const code = debug?.code ?? rec.code;
+  const errno = debug?.errno ?? rec.errno;
+  const sqlMsg = debug?.sqlMessage ?? debug?.message ?? rec.sqlMessage;
+  if (typeof code === 'string' && code.length > 0 && !err.message.includes(code)) {
+    parts.push(`code=${code}`);
+  }
+  if (typeof errno === 'number' && Number.isFinite(errno)) {
+    parts.push(`errno=${errno}`);
+  }
+  if (typeof sqlMsg === 'string' && sqlMsg.length > 0 && !err.message.includes(sqlMsg)) {
+    parts.push(sqlMsg.slice(0, 240));
+  }
+  return parts.join(' | ');
+}
+
 /**
  * Maps raw `@forge/sql` and TiDB errors to canonical `HotswapError` codes (`06` §7.4).
  */
@@ -151,16 +172,18 @@ export function mapSqlError(err: unknown): HotswapError {
 
   if (err instanceof ForgeSQLAPIError) {
     const status = err.responseDetails?.status;
+    const detail = extractForgeSqlDetail(err);
+    const lowDetail = detail.toLowerCase();
     if (err.code === errorCodes.QUERY_TIMED_OUT || status === 504 || status === 408) {
-      return new HotswapError('E_TIMEOUT', `Forge SQL query timed out: ${err.message}`);
+      return new HotswapError('E_TIMEOUT', `Forge SQL query timed out: ${detail}`);
     }
     if (status === 429) {
-      return new HotswapError('E_RATE_LIMITED', `Forge SQL rate limited: ${err.message}`);
+      return new HotswapError('E_RATE_LIMITED', `Forge SQL rate limited: ${detail}`);
     }
-    if (status === 503 || err.message.toLowerCase().includes('budget') || err.message.toLowerCase().includes('quota')) {
-      return new HotswapError('E_SQL_BUDGET', `Forge SQL budget exhausted: ${err.message}`);
+    if (status === 503 || lowDetail.includes('budget') || lowDetail.includes('quota')) {
+      return new HotswapError('E_SQL_BUDGET', `Forge SQL budget exhausted: ${detail}`);
     }
-    return new HotswapError('E_INTERNAL', `Forge SQL error (${err.code}): ${err.message}`);
+    return new HotswapError('E_INTERNAL', `Forge SQL error (${err.code}): ${detail}`);
   }
 
   const msg = err instanceof Error ? err.message : String(err);
@@ -279,10 +302,15 @@ export class DbClient {
     if (!Number.isInteger(limit) || limit <= 0 || limit > 10_000) {
       throw new HotswapError('E_VALIDATION', `SQL SELECT LIMIT must be integer in 1..10000, got ${limit}`);
     }
-    if (!/\bLIMIT\s+\?\s*$/i.test(statementWithLimitPlaceholder.trim())) {
+    const trimmed = statementWithLimitPlaceholder.trim();
+    if (!/\bLIMIT\s+\?\s*$/i.test(trimmed)) {
       throw new HotswapError('E_VALIDATION', 'queryLimited requires SQL ending with LIMIT ?');
     }
-    return this.query<T>(statementWithLimitPlaceholder, [...paramsBeforeLimit, limit]);
+    // Forge SQL (TiDB proxy) rejects bound `?` placeholders in `LIMIT ?` with SQL_EXECUTION_ERROR.
+    // `limit` is strictly validated above as an integer in 1..10000, so emitting an integer literal
+    // is injection-proof and compatible with both TiDB and SQLite.
+    const safeStatement = trimmed.replace(/\bLIMIT\s+\?\s*$/i, `LIMIT ${limit}`);
+    return this.query<T>(safeStatement, paramsBeforeLimit);
   }
 
   /** Executes an INSERT/UPDATE/DELETE returning exact `affectedRows` (verified in S0-G02). */
