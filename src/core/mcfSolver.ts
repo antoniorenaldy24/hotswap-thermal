@@ -196,6 +196,9 @@ export function solveMcf(
       }
 
       if (d !== dist[a]!) continue;
+      // Exact early stop: every unsettled vertex has dist[w] >= d*(w) >= dist[snk] = D,
+      // so capped potential update `u[v] += min(dist[v], D)` is bit-for-bit identical.
+      if (a === snk) break;
 
       const ua = u[a]!;
       const start = head[a]!;

@@ -25,6 +25,10 @@ function serializeValue(value: unknown, ancestors: WeakSet<object>): string {
     if (!Number.isFinite(n)) {
       throw new RangeError(`RFC 8785 JCS forbids non-finite number: ${String(n)}`);
     }
+    // Safe integer fast-path: identical to ES2015+ JSON.stringify & RFC 8785 §3.2.2.3
+    if (Number.isSafeInteger(n)) {
+      return n === 0 ? '0' : String(n);
+    }
     return JSON.stringify(Object.is(n, -0) ? 0 : n);
   }
 
@@ -51,16 +55,32 @@ function serializeValue(value: unknown, ancestors: WeakSet<object>): string {
         return serializeValue(maybeToJson.call(obj), ancestors);
       }
       if (Array.isArray(obj)) {
-        const parts = new Array<string>(obj.length);
-        for (let i = 0; i < obj.length; i++) {
+        const len = obj.length;
+        if (len === 0) return '[]';
+        let out = '[';
+        for (let i = 0; i < len; i++) {
+          if (i > 0) out += ',';
           const el = obj[i];
-          if (el === undefined || typeof el === 'function' || typeof el === 'symbol') {
-            parts[i] = 'null';
+          if (typeof el === 'number') {
+            if (!Number.isFinite(el)) {
+              throw new RangeError(`RFC 8785 JCS forbids non-finite number: ${String(el)}`);
+            }
+            out += Number.isSafeInteger(el)
+              ? el === 0
+                ? '0'
+                : String(el)
+              : JSON.stringify(Object.is(el, -0) ? 0 : el);
+          } else if (typeof el === 'string') {
+            out += JSON.stringify(el);
+          } else if (el === null || el === undefined || typeof el === 'function' || typeof el === 'symbol') {
+            out += 'null';
+          } else if (typeof el === 'boolean') {
+            out += el ? 'true' : 'false';
           } else {
-            parts[i] = serializeValue(el, ancestors);
+            out += serializeValue(el, ancestors);
           }
         }
-        return `[${parts.join(',')}]`;
+        return `${out}]`;
       }
 
       const record = obj as Record<string, unknown>;

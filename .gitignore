@@ -6,3 +6,9 @@ docs/schemas/
 migrations/v001_init.expanded.sql
 .env
 *.log
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+companion/netbox-sync-agent/build/
+companion/netbox-sync-agent/dist/

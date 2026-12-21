@@ -126,33 +126,59 @@ export function verifyDualCertificate(
         break;
       }
 
-      const fBig = BigInt(flow);
-      balance[a] = balance[a]! - fBig;
-      balance[b] = balance[b]! + fBig;
-      computedObjBig += BigInt(cost) * fBig;
+      if (flow > 0) {
+        const fBig = BigInt(flow);
+        balance[a] = balance[a]! - fBig;
+        balance[b] = balance[b]! + fBig;
+        computedObjBig += BigInt(cost) * fBig;
+      }
 
       // All SRC outgoing arcs MUST be saturated (flow === cap)
       if (a === src && flow !== cap) {
         conservationOk = false;
       }
 
-      // Complementary slackness / non-negative reduced cost on every residual arc (BigInt exact)
-      const ua = BigInt(cert.potentials[a]!);
-      const ub = BigInt(cert.potentials[b]!);
-      const cBig = BigInt(cost);
-
-      if (flow < cap) {
-        residualArcsChecked++;
-        const rcFwd = cBig + ua - ub;
-        if (rcFwd < 0n && -rcFwd > maxViolationBig) {
-          maxViolationBig = -rcFwd;
+      // Complementary slackness / non-negative reduced cost on every residual arc.
+      // Exact integer fast-path when |cost|, |ua|, |ub| < 2^50 (sum bounded < 3*2^50 < 2^52 < MAX_SAFE_INTEGER),
+      // falling back to BigInt for larger safe integers (`03` §4.4.5, INV-08).
+      const uaNum = cert.potentials[a]!;
+      const ubNum = cert.potentials[b]!;
+      const SAFE_LIM = 1_125_899_906_842_624; // 2^50
+      if (cost < SAFE_LIM && uaNum > -SAFE_LIM && uaNum < SAFE_LIM && ubNum > -SAFE_LIM && ubNum < SAFE_LIM) {
+        if (flow < cap) {
+          residualArcsChecked++;
+          const rcFwd = cost + uaNum - ubNum;
+          if (rcFwd < 0) {
+            const v = BigInt(-rcFwd);
+            if (v > maxViolationBig) maxViolationBig = v;
+          }
         }
-      }
-      if (flow > 0) {
-        residualArcsChecked++;
-        const rcRev = -cBig + ub - ua;
-        if (rcRev < 0n && -rcRev > maxViolationBig) {
-          maxViolationBig = -rcRev;
+        if (flow > 0) {
+          residualArcsChecked++;
+          const rcRev = -cost + ubNum - uaNum;
+          if (rcRev < 0) {
+            const v = BigInt(-rcRev);
+            if (v > maxViolationBig) maxViolationBig = v;
+          }
+        }
+      } else {
+        const ua = BigInt(uaNum);
+        const ub = BigInt(ubNum);
+        const cBig = BigInt(cost);
+
+        if (flow < cap) {
+          residualArcsChecked++;
+          const rcFwd = cBig + ua - ub;
+          if (rcFwd < 0n && -rcFwd > maxViolationBig) {
+            maxViolationBig = -rcFwd;
+          }
+        }
+        if (flow > 0) {
+          residualArcsChecked++;
+          const rcRev = -cBig + ub - ua;
+          if (rcRev < 0n && -rcRev > maxViolationBig) {
+            maxViolationBig = -rcRev;
+          }
         }
       }
     }
