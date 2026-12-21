@@ -369,7 +369,7 @@ export default function WavesTab({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
             {filteredWaves.map((w) => {
               const objSavCents = cost60ToDisplayCents(Math.max(0, Number(w.greedy_obj60) - Number(w.optimal_obj60)));
-              const cashSavCents = cost60ToDisplayCents(Math.max(0, Number(w.greedy_cash60) - Number(w.optimal_cash60)));
+              const cashSavCents = cost60ToDisplayCents(Number(w.greedy_cash60) - Number(w.optimal_cash60));
               const wVerified = Number(w.verified_count ?? 0);
               const wTotal = Math.max(0, Number(w.total_count ?? w.fault_count ?? 0));
               const isSelected = w.wave_id === selectedWaveId;
@@ -415,7 +415,7 @@ export default function WavesTab({
                     style={{ width: '100%', height: '4px' }}
                   />
                   <div class="hs-mono" style={{ fontSize: '11px', color: 'var(--hs-verified)' }}>
-                    OBJ SAV {formatCents(objSavCents)} · CASH SAV {formatCents(cashSavCents)}
+                    OBJ SAV {formatCents(objSavCents)} · CASH SAV {cashSavCents < 0 ? `-${formatCents(Math.abs(cashSavCents))}` : formatCents(cashSavCents)}
                   </div>
                 </button>
               );
@@ -519,6 +519,28 @@ export default function WavesTab({
                 >
                   {showSimulator ? 'Hide NOC Simulator' : 'Remote-Hands Simulator (NOC)'}
                 </button>
+                {canEdit && activeWave.status === 'COMMITTING' && (
+                  <button
+                    type="button"
+                    class="hs-btn hs-btn-primary"
+                    disabled={busyAction !== null}
+                    data-testid="btn-retry-commit-wave"
+                    onClick={() =>
+                      void runNocAction('retry-commit', async () => {
+                        const res = await invokeResolver<{ jiraIssueKey?: string; jsmTier?: string }>('commitWave', {
+                          waveId: activeWave.wave_id,
+                          planDigest: activeWave.plan_digest ?? '',
+                          clientRequestId: createClientRequestId('commit-retry'),
+                        });
+                        setNotice(
+                          `Wave committed live (${res.jiraIssueKey ?? 'Jira issue created'} · tier ${res.jsmTier ?? 'J0'}).`,
+                        );
+                      })
+                    }
+                  >
+                    {busyAction === 'retry-commit' ? 'Committing…' : 'Retry Commit (Jira/JSM)'}
+                  </button>
+                )}
                 {canEdit && (activeWave.status === 'PLANNED' || activeWave.status === 'ACTIVE') && (
                   <button
                     type="button"
@@ -719,31 +741,32 @@ export default function WavesTab({
               {custodyLegs.length === 0 ? (
                 <div class="hs-meta">No custody legs recorded yet for this wave.</div>
               ) : (
-                <table class="hs-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Cage · Seq</th>
-                      <th scope="col">Event</th>
-                      <th scope="col">Serial · Loc · Δ</th>
-                      <th scope="col">Channel (Hashed)</th>
-                      <th scope="col">Signature</th>
-                      <th scope="col">Entry Hash</th>
-                      <th scope="col">Actor</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {custodyLegs.map((leg, i) => {
-                      const cid = String(leg.cage_id ?? '');
-                      const ch = String(leg.channel ?? 'UI');
-                      const delta = Number(leg.delta ?? 0);
-                      const isSim = ch === 'NOC_SIMULATED';
-                      const isPortal = ch === 'PORTAL';
-                      const sig = cageSignatures[cid];
-                      return (
-                        <tr key={`${cid}:${String(leg.seq)}:${i}`}>
-                          <td class="hs-mono">
-                            {cid} #{String(leg.seq ?? '')}
-                          </td>
+                <div style={{ overflowX: 'auto' }}>
+                  <table class="hs-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Cage · Seq</th>
+                        <th scope="col">Event</th>
+                        <th scope="col">Serial · Loc · Δ</th>
+                        <th scope="col">Channel (Hashed)</th>
+                        <th scope="col">Signature</th>
+                        <th scope="col">Entry Hash</th>
+                        <th scope="col">Actor</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {custodyLegs.map((leg, i) => {
+                        const cid = String(leg.cage_id ?? '');
+                        const ch = String(leg.channel ?? 'UI');
+                        const delta = Number(leg.delta ?? 0);
+                        const isSim = ch === 'NOC_SIMULATED';
+                        const isPortal = ch === 'PORTAL';
+                        const sig = cageSignatures[cid];
+                        return (
+                          <tr key={`${cid}:${String(leg.seq)}:${i}`}>
+                            <td class="hs-mono" style={{ whiteSpace: 'nowrap' }}>
+                              {cid} #{String(leg.seq ?? '')}
+                            </td>
                           <td class="hs-mono">{String(leg.event_type ?? '')}</td>
                           <td class="hs-mono">
                             {String(leg.serial ?? '')} · {String(leg.loc_ref ?? '')}{' '}
@@ -776,7 +799,8 @@ export default function WavesTab({
                       );
                     })}
                   </tbody>
-                </table>
+                  </table>
+                </div>
               )}
             </div>
 

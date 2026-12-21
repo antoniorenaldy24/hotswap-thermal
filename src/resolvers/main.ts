@@ -2146,7 +2146,12 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           verifyPort: { ed25519Verify: verifyEd25519 },
         });
         if (!vRes.ok || vRes.rootSignatureStatus === 'INVALID') allOk = false;
-        cages.push({ cageId: cid, ...vRes });
+        cages.push({
+          cageId: cid,
+          verifiedLegs: vRes.legsVerified,
+          headSeq: Number(head.seq),
+          ...vRes,
+        });
       }
 
       return { ok: true, waveId: parsed.data.waveId, verified: allOk, cages };

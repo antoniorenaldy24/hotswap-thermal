@@ -72,7 +72,7 @@ export interface JsmCreateRequestInput {
   serviceDeskId: string;
   requestTypeId: string;
   summary: string;
-  description: string;
+  description?: string;
   requestParticipants?: string[];
   labels?: string[];
 }
@@ -253,13 +253,16 @@ export class JiraRestClient {
   async createJsmRequest(
     input: JsmCreateRequestInput,
   ): Promise<{ ok: boolean; status: number; issueKey?: string; errorBody?: string }> {
+    const requestFieldValues: Record<string, unknown> = {
+      summary: input.summary,
+    };
+    if (input.description !== undefined) {
+      requestFieldValues.description = input.description;
+    }
     const payload: Record<string, unknown> = {
       serviceDeskId: input.serviceDeskId,
       requestTypeId: input.requestTypeId,
-      requestFieldValues: {
-        summary: input.summary,
-        description: input.description,
-      },
+      requestFieldValues,
     };
     if (input.requestParticipants && input.requestParticipants.length > 0) {
       payload.requestParticipants = [...new Set(input.requestParticipants)];

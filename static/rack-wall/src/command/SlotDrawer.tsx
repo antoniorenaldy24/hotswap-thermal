@@ -168,7 +168,7 @@ export function SlotDrawer({
                 <span class="hs-chip">{slot.home_cage_id}</span>
               </div>
               <div style={{ fontSize: '12px', color: 'var(--hs-text-1)', fontWeight: 500 }}>
-                {detail.bayEvaluation.headline ?? 'No active Bad-Bay or Card-Suspect escalation.'}
+                {detail.bayEvaluation.headline ?? slot.bay_reason ?? 'No active Bad-Bay or Card-Suspect escalation.'}
               </div>
               <dl class="hs-explain-kv" style={{ marginTop: '4px' }}>
                 <dt>Installed Serial</dt>

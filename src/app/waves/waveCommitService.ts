@@ -780,11 +780,48 @@ export async function commitWave(
               remediation: `Grant this user customer access or the JSM agent role on ${opsProjectKey}, then retry commit-wave`,
             },
           );
+        } else if (r2.status === 400) {
+          // J2b: Some JSM Request Types omit `description` from the portal form -> retry with `summary` only,
+          // and if JSM still rejects the Request Type schema (400), degrade cleanly to J0 Jira Ops issue creation.
+          const r2b = await jira.createJsmRequest({
+            serviceDeskId: cfg!.serviceDeskId!,
+            requestTypeId: cfg!.waveRequestTypeId!,
+            summary,
+          });
+          if (r2b.ok && r2b.issueKey) {
+            jsmTier = 'J2';
+            jiraIssueKey = r2b.issueKey;
+            await jira.addIssueLabels(jiraIssueKey, ['hotswap-wave']).catch(() => undefined);
+            needParticipantsSync = true;
+          } else if (r2b.status === 400) {
+            const r0Fallback = await jira.createJiraIssue({
+              projectKey: opsProjectKey,
+              summary,
+              descriptionText: description,
+              labels: ['hotswap-wave'],
+            });
+            if (r0Fallback.ok && r0Fallback.issueKey) {
+              jsmTier = 'J0';
+              jiraIssueKey = r0Fallback.issueKey;
+            } else {
+              throw new HotswapError(
+                r0Fallback.status === 429 ? 'E_RATE_LIMITED' : 'E_INTERNAL',
+                `JSM request (400: ${r2b.errorBody ?? r2.errorBody ?? 'bad request'}) and J0 fallback (${r0Fallback.status}: ${r0Fallback.errorBody ?? 'failed'}) failed; wave remains COMMITTING for idempotent retry`,
+                { status: r0Fallback.status, jsmError: r2b.errorBody ?? r2.errorBody },
+              );
+            }
+          } else {
+            throw new HotswapError(
+              r2b.status === 429 ? 'E_RATE_LIMITED' : 'E_INTERNAL',
+              `Transient JSM request creation failure (${r2b.status}${r2b.errorBody ? `: ${r2b.errorBody}` : ''}); wave remains COMMITTING for idempotent retry`,
+              { status: r2b.status },
+            );
+          }
         } else {
           // J4: 5xx / 429 / other transient -> leave COMMITTING
           throw new HotswapError(
             r2.status === 429 ? 'E_RATE_LIMITED' : 'E_INTERNAL',
-            `Transient JSM request creation failure (${r2.status}); wave remains COMMITTING for idempotent retry`,
+            `Transient JSM request creation failure (${r2.status}${r2.errorBody ? `: ${r2.errorBody}` : ''}); wave remains COMMITTING for idempotent retry`,
             { status: r2.status },
           );
         }
@@ -792,7 +829,7 @@ export async function commitWave(
         // J4: 5xx / 429 on J1 -> leave COMMITTING for idempotent retry / 10-min reaper revert
         throw new HotswapError(
           r1.status === 429 ? 'E_RATE_LIMITED' : 'E_INTERNAL',
-          `Transient JSM request creation failure (${r1.status}); wave remains COMMITTING for idempotent retry`,
+          `Transient JSM request creation failure (${r1.status}${r1.errorBody ? `: ${r1.errorBody}` : ''}); wave remains COMMITTING for idempotent retry`,
           { status: r1.status },
         );
       }
