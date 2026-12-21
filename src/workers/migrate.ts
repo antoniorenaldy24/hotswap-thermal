@@ -26,6 +26,47 @@ export async function run(): Promise<{ ok: true; applied: string[]; totalEnqueue
   };
 }
 
+export const SCHEMA_V001_READY_KVS_KEY = 'schema:v001:ready';
+
+export interface SchemaReadyKvsLike {
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  set(key: string, value: unknown): Promise<void>;
+}
+
+/**
+ * Fast-path idempotent schema readiness check for live Forge installations upgraded across minor
+ * versions where `avi:forge:installed:app` did not re-fire (`02` §3.2 lazy fallback).
+ *
+ * - Hot path (once migrated): 1 KVS read (~5 ms), 0 SQL statements.
+ * - Warm path (tables already exist, KVS key missing): 1 cheap probe `SELECT 1 FROM ui_event LIMIT 1`, caches flag.
+ * - Cold path (tables absent): runs `ensureMigrationsLazy` under `job_mutex('migrate')` to create all 41 tables.
+ */
+export async function ensureSchemaReady(
+  db: DbClient,
+  kvs: SchemaReadyKvsLike | undefined,
+  ownerId: string,
+): Promise<{ ready: boolean; migratedNow: boolean }> {
+  const cached = kvs ? await kvs.get<number>(SCHEMA_V001_READY_KVS_KEY).catch(() => undefined) : undefined;
+  if (cached === 1) {
+    return { ready: true, migratedNow: false };
+  }
+
+  try {
+    await db.query('SELECT 1 AS ok FROM ui_event LIMIT 1');
+    if (kvs) {
+      await kvs.set(SCHEMA_V001_READY_KVS_KEY, 1).catch(() => undefined);
+    }
+    return { ready: true, migratedNow: false };
+  } catch {
+    // Table absent — create all 41 TiDB-legal tables lazily under `job_mutex('migrate')`
+    const res = await ensureMigrationsLazy(db, ownerId, 120_000);
+    if (!res.skippedBecauseLocked && res.appliedTables >= V001_MIGRATIONS.length && kvs) {
+      await kvs.set(SCHEMA_V001_READY_KVS_KEY, 1).catch(() => undefined);
+    }
+    return { ready: !res.skippedBecauseLocked, migratedNow: true };
+  }
+}
+
 /**
  * Lazy migration fallback (`02_DATA_STATE_CONCURRENCY.md` §3.2):
  * If the lifecycle trigger did not run, callers invoke this under `job_mutex('migrate')` lease
@@ -48,10 +89,13 @@ export async function ensureMigrationsLazy(
   }
 
   try {
+    // All 41 tables have zero foreign keys (INV-03), so 6-way parallel DDL batches finish in ~2-3s on Forge TiDB.
     let appliedTables = 0;
-    for (const m of V001_MIGRATIONS) {
-      await db.executeDDL(m.sql);
-      appliedTables++;
+    const BATCH = 6;
+    for (let i = 0; i < V001_MIGRATIONS.length; i += BATCH) {
+      const slice = V001_MIGRATIONS.slice(i, i + BATCH);
+      await Promise.all(slice.map((m) => db.executeDDL(m.sql)));
+      appliedTables += slice.length;
     }
     return { appliedTables, skippedBecauseLocked: false };
   } finally {

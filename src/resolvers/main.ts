@@ -148,6 +148,7 @@ import {
   type RealtimePublisherPort,
 } from '../platform/realtime';
 import { runDetectiveSweep } from '../workers/detective';
+import { ensureSchemaReady } from '../workers/migrate';
 import { pollPropertyMailboxAcks } from '../workers/jobs/propertyMailbox';
 
 export interface MainResolverRuntimeDeps {
@@ -342,6 +343,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       }
 
       const stageA = await rt.authz.requireStageA('BROWSE_PROJECTS');
+      await ensureSchemaReady(rt.db, rt.kvs, `bootstrap:${stageA.accountId}`);
       const [
         spareCapMode,
         capCache,
@@ -2263,6 +2265,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
     async seedDemo({ payload }: { payload?: unknown }) {
       const rt = buildRuntime(deps);
       const admin = await rt.authz.requireAdmin();
+      await ensureSchemaReady(rt.db, rt.kvs, `seed:${admin.accountId}`);
       const parsed = SeedDemoInputSchema.safeParse(payload ?? {});
       if (!parsed.success) {
         throw new HotswapError('E_VALIDATION', 'Invalid seedDemo input', { issues: parsed.error.issues });
@@ -2329,7 +2332,8 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
 
     async 'admin.getSetup'() {
       const rt = buildRuntime(deps);
-      await rt.authz.requireAdmin();
+      const admin = await rt.authz.requireAdmin();
+      await ensureSchemaReady(rt.db, rt.kvs, `setup-read:${admin.accountId}`);
 
       const [cfg, cages, custodyKeys, bridgeKeys, heartbeat, ingestUrl, ackUrl, findings] = await Promise.all([
         getAppConfigV1(rt.kvs).catch(() => null),
@@ -2367,6 +2371,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
     async saveSetup({ payload }: { payload?: unknown }) {
       const rt = buildRuntime(deps);
       const admin = await rt.authz.requireAdmin();
+      await ensureSchemaReady(rt.db, rt.kvs, `setup-save:${admin.accountId}`);
       const parsed = SaveSetupInputSchema.safeParse(payload);
       if (!parsed.success) {
         throw new HotswapError('E_VALIDATION', 'Invalid setup configuration', { issues: parsed.error.issues });

@@ -42,6 +42,7 @@ import {
   type RealtimePublisherPort,
 } from '../platform/realtime';
 import { pollPropertyMailboxAcks, type MailboxSyncResult } from './jobs/propertyMailbox';
+import { ensureSchemaReady } from './migrate';
 
 export interface ScheduledReaperDeps {
   db?: DbClient;
@@ -81,6 +82,7 @@ export async function runScheduledReaper(
 
   const nowDb = await db.nowDbMs();
   const reaperId = `reaper:${generateUlid({ nowMs: () => nowDb }, prng)}`;
+  await ensureSchemaReady(db, kvs, reaperId);
   const cfg = await getAppConfigV1(kvs).catch(() => null);
 
   // 1. Core P-REAPER storage sweep
