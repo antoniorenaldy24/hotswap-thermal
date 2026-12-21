@@ -224,6 +224,11 @@ export default function AdminPage() {
             window.clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (res.job.status === 'DONE' && res.job.job_type === 'SEED_DEMO') {
+            setStatusMsg(`Demo Seed completed (100% · job ${res.job.job_id.slice(0, 10)}).`);
+          } else if (res.job.status === 'FAILED' && res.job.last_error) {
+            setErrorMsg(`${res.job.job_type} failed: ${res.job.last_error}`);
+          }
           await loadSetup();
         }
       } catch {

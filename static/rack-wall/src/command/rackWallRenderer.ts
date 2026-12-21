@@ -134,8 +134,8 @@ export function ensureStaticLayerCache(
         ctx.strokeStyle = DRAWING_SET_PALETTE.line;
         ctx.strokeRect(rk.x - 3, rk.y - 3, rk.width + 6, rk.height + 6);
 
-        ctx.fillStyle = rk.cooling === 'LIQUID_CDU' ? DRAWING_SET_PALETTE.optimal : DRAWING_SET_PALETTE.text3;
-        ctx.font = '500 8px "IBM Plex Mono", monospace';
+        ctx.fillStyle = rk.cooling === 'LIQUID_CDU' ? DRAWING_SET_PALETTE.optimal : DRAWING_SET_PALETTE.text2;
+        ctx.font = '600 8.5px "IBM Plex Mono", monospace';
         ctx.fillText(rk.cooling === 'LIQUID_CDU' ? `${rk.rackCode}·LC` : rk.rackCode, rk.x - 2, rk.y - 12);
       }
     }

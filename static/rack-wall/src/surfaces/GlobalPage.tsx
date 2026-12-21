@@ -117,6 +117,9 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   const kpiCapRef = useRef<HTMLDivElement>(null);
   const cellScreenCoordRef = useRef<((idx: number) => { x: number; y: number } | null) | null>(null);
   const flySeqRef = useRef(1);
+  const slotReqSeqRef = useRef(0);
+  const spareModeSeqRef = useRef(0);
+  const lastHistorySlotRef = useRef<string | null>(null);
 
   const model = useMemo(() => (hallView ? decodeHallViewCells(hallView) : null), [hallView]);
   const modelRef = useRef(model);
@@ -201,17 +204,22 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     void fetchData(targetHall);
   }, []);
 
-  // Load slot details when a slot is selected
+  // Load slot details when a slot is selected (monotonic guard prevents stale overwrite)
   const loadSlotDetail = useCallback(async (slotPath: string) => {
+    const reqId = ++slotReqSeqRef.current;
     setSlotLoading(true);
     setSlotError(null);
     try {
       const res = await invokeResolver<SlotDetailResponse>('getSlotDetail', { slotPath });
+      if (reqId !== slotReqSeqRef.current) return;
       setSlotDetail(res);
     } catch (err) {
+      if (reqId !== slotReqSeqRef.current) return;
       setSlotError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSlotLoading(false);
+      if (reqId === slotReqSeqRef.current) {
+        setSlotLoading(false);
+      }
     }
   }, []);
 
@@ -236,6 +244,7 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         void loadSlotDetail(cell.slotPath);
       }
       if (history) {
+        lastHistorySlotRef.current = cell.slotPath;
         history.replace(formatSlotHash(cell.slotPath));
       }
     },
@@ -329,7 +338,12 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     return history.listen((update) => {
       const sp = parseSlotFromHash(update.location.hash ?? '');
       if (!sp) {
+        lastHistorySlotRef.current = null;
         setDrawerMode((cur) => (cur === 'SLOT' ? 'NONE' : cur));
+        return;
+      }
+      if (sp === lastHistorySlotRef.current) {
+        lastHistorySlotRef.current = null;
         return;
       }
       const curModel = modelRef.current;
@@ -408,16 +422,22 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   // Toggle Spare Capacity Mode (`HARD_STALL` | `CHECKPOINT_RESTART`) persisted in KVS (`05` §6.2)
   const onSpareModeChange = async (mode: SpareCapMode) => {
     if (!bootstrap || bootstrap.spareCapMode === mode) return;
+    const reqId = ++spareModeSeqRef.current;
     setBootstrap((prev) => (prev ? { ...prev, spareCapMode: mode } : prev));
     try {
       await invokeResolver('setSpareCapMode', { mode });
-      await fetchData(activeHall);
+      if (reqId !== spareModeSeqRef.current) return;
+      const boot = await invokeResolver<BootstrapResponse>('getBootstrap');
+      if (reqId !== spareModeSeqRef.current) return;
+      setBootstrap(boot);
       if (model) {
         const firstFault = model.cells.findIndex((c) => c.slotState === 'FAULTED');
         if (firstFault >= 0) flashCausalityLeader(firstFault);
       }
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
+      if (reqId === spareModeSeqRef.current) {
+        setLoadError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
@@ -723,7 +743,7 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         </nav>
 
         <div class="hs-masthead-right">
-          <form onSubmit={onSearchSubmit} role="search" aria-label="Search slot or serial">
+          <form class="hs-search-form" onSubmit={onSearchSubmit} role="search" aria-label="Search slot or serial">
             <label for="hs-global-search" class="visually-hidden">
               Search GPU serial or slot path
             </label>
@@ -736,6 +756,9 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
               placeholder="/ Slot or serial…"
               onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
             />
+            <button type="submit" class="hs-btn" style={{ minBlockSize: '26px', padding: '2px 7px' }} data-testid="btn-search-go">
+              Go
+            </button>
           </form>
 
           <div class="hs-cap-strip" aria-label="Platform capabilities">

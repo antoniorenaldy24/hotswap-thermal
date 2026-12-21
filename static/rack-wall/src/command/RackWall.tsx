@@ -469,18 +469,19 @@ export function RackWall({
   const effectiveTilted = tilted && !reducedMotion;
 
   return (
-    <div
-      ref={viewportRef}
-      class="hs-wall-viewport"
-      data-panning={panning ? 'true' : 'false'}
-      data-tilted={effectiveTilted ? 'true' : 'false'}
-      data-testid="rack-wall-viewport"
-      onWheel={onWheel}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerLeave={onPointerLeave}
-    >
+    <div class="hs-wall-stage-row" data-drawer-open={drawerOpen ? 'true' : 'false'}>
+      <div
+        ref={viewportRef}
+        class="hs-wall-viewport"
+        data-panning={panning ? 'true' : 'false'}
+        data-tilted={effectiveTilted ? 'true' : 'false'}
+        data-testid="rack-wall-viewport"
+        onWheel={onWheel}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerLeave={onPointerLeave}
+      >
       {/* Wall Layer Stack (Canvas + Planar SVG Halo) */}
       <div class="hs-wall-tilt-layer" data-tilted={effectiveTilted ? 'true' : 'false'}>
         <canvas ref={canvasRef} class="hs-wall-canvas" aria-hidden="true" />
@@ -584,54 +585,6 @@ export function RackWall({
         </svg>
       )}
 
-      {/* Right-Edge Cage Docks (`SPC-A..D` aligned to bands C1..C4, `SPC-Z` at bottom — `M3` & INV-15 M8-P4) */}
-      <aside class="hs-cage-docks-bar" aria-label="Spare cages">
-        {model.cages.map((cage, idx) => {
-          const totalOnHand = Object.values(cage.onHandBySku).reduce((s, v) => s + v, 0);
-          const anchor = layout.dockAnchors.get(cage.cageId);
-          const rawTop = anchor ? anchor.y * transform.scale + transform.ty : 40 + idx * 54;
-          const clampedTop = Math.max(28, Math.min(viewportSize.h - 28, Math.round(rawTop)));
-          const dockExplain: ExplainSpec = {
-            metricId: `cage_dock_${cage.cageId}`,
-            title: `Spare Cage ${cage.cageId}`,
-            displayValue: cage.techCapLabel,
-            formula: 'cap(cage -> SNK) = tech_cap_swaps; labor = labor_cents per swap',
-            inputs: [
-              { label: 'Technician Capacity', value: cage.techCapLabel },
-              { label: 'Available Spares', value: totalOnHand, unit: 'units' },
-              { label: 'Swap Labor Rate', value: formatCents(cage.laborCents) },
-              ...Object.entries(cage.onHandBySku).map(([sku, cnt]) => ({
-                label: sku,
-                value: cnt,
-                unit: 'avail',
-              })),
-            ],
-            intermediates: [],
-            assumptions: [
-              'tech_cap_swaps is admin-configured per cage and enforced as an exact MCF sink arc capacity.',
-            ],
-          };
-          return (
-            <div
-              key={cage.cageId}
-              class="hs-cage-dock-card"
-              data-cage-dock={cage.cageId}
-              style={{ top: `${clampedTop}px` }}
-            >
-              <div class="hs-cage-dock-head">
-                <span class="hs-mono" style={{ fontSize: '11px', fontWeight: 600 }}>
-                  {cage.cageId}
-                </span>
-                <ExplainPopover spec={dockExplain} buttonLabel={`Cage ${cage.cageId} capacity details`} />
-              </div>
-              <div class="hs-meta" style={{ fontSize: '9px' }}>
-                {totalOnHand} SPARES · CAP {cage.techCapSwaps}/WAVE
-              </div>
-            </div>
-          );
-        })}
-      </aside>
-
       {/* Hover Dimension-Line Callout (120 ms dwell, Drawing Set style, incl. impact rate `M6`) */}
       {dwellCell && !effectiveTilted && (
         <div
@@ -655,7 +608,7 @@ export function RackWall({
             <span class="hs-meta">SKU</span>
             <span class="hs-mono">{dwellCell.cell.sku}</span>
             <span class="hs-meta">SERIAL</span>
-            <span class="hs-mono">{dwellCell.cell.serialSuffix ? `…${dwellCell.cell.serialSuffix}` : 'EMPTY'}</span>
+            <span class="hs-mono">{dwellCell.cell.serialSuffix ? `SN..${dwellCell.cell.serialSuffix}` : 'EMPTY'}</span>
             <span class="hs-meta">LOT</span>
             <span class="hs-mono">{dwellCell.cell.lotStatus}</span>
             <span class="hs-meta">JOB</span>
@@ -697,6 +650,47 @@ export function RackWall({
           </div>
         ))}
       </div>
+      </div>
+
+      {/* Dedicated Non-Occluding Right-Edge Spare Cage Docks (`UI-D2` & INV-15 M8-P4) */}
+      <aside class="hs-cage-docks-bar" aria-label="Spare cages">
+        {model.cages.map((cage) => {
+          const totalOnHand = Object.values(cage.onHandBySku).reduce((s, v) => s + v, 0);
+          const dockExplain: ExplainSpec = {
+            metricId: `cage_dock_${cage.cageId}`,
+            title: `Spare Cage ${cage.cageId}`,
+            displayValue: cage.techCapLabel,
+            formula: 'cap(cage -> SNK) = tech_cap_swaps; labor = labor_cents per swap',
+            inputs: [
+              { label: 'Technician Capacity', value: cage.techCapLabel },
+              { label: 'Available Spares', value: totalOnHand, unit: 'units' },
+              { label: 'Swap Labor Rate', value: formatCents(cage.laborCents) },
+              ...Object.entries(cage.onHandBySku).map(([sku, cnt]) => ({
+                label: sku,
+                value: cnt,
+                unit: 'avail',
+              })),
+            ],
+            intermediates: [],
+            assumptions: [
+              'tech_cap_swaps is admin-configured per cage and enforced as an exact MCF sink arc capacity.',
+            ],
+          };
+          return (
+            <div key={cage.cageId} class="hs-cage-dock-card" data-cage-dock={cage.cageId}>
+              <div class="hs-cage-dock-head">
+                <span class="hs-mono" style={{ fontSize: '11px', fontWeight: 600 }}>
+                  {cage.cageId}
+                </span>
+                <ExplainPopover spec={dockExplain} buttonLabel={`Cage ${cage.cageId} capacity details`} />
+              </div>
+              <div class="hs-meta" style={{ fontSize: '9px' }}>
+                {totalOnHand} SPARES · CAP {cage.techCapSwaps}/WAVE
+              </div>
+            </div>
+          );
+        })}
+      </aside>
     </div>
   );
 }

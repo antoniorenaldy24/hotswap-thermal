@@ -171,7 +171,9 @@ export interface SlotDetailResponse {
     slotPath: string;
     rateCentsHr: number;
     ckptPenaltyCents: number;
-    affectedDomainIds: string[];
+    affectedDomainIds?: string[];
+    touchedSyncDomainIds?: string[];
+    touchedElasticDomainIds?: string[];
   };
   impactExplain: ExplainSpec;
   activeAssignments: Array<{

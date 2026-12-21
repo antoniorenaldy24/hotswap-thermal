@@ -190,7 +190,13 @@ export function SlotDrawer({
               </div>
               <div class="hs-num-hero">{formatCentsPerHr(detail.impact.rateCentsHr)}</div>
               <div class="hs-meta">
-                DOMAINS: {detail.impact.affectedDomainIds.length > 0 ? detail.impact.affectedDomainIds.join(', ') : 'UNALLOCATED'}
+                {(() => {
+                  const domains = detail.impact.affectedDomainIds ?? [
+                    ...(detail.impact.touchedSyncDomainIds ?? []),
+                    ...(detail.impact.touchedElasticDomainIds ?? []),
+                  ];
+                  return `DOMAINS: ${domains.length > 0 ? domains.join(', ') : 'UNALLOCATED'}`;
+                })()}
               </div>
             </div>
 

@@ -813,7 +813,10 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         faults30d,
         bayEvaluation: bayEval,
         bayExplain: bayEval.explain,
-        impact,
+        impact: {
+          ...impact,
+          affectedDomainIds: [...impact.touchedSyncDomainIds, ...impact.touchedElasticDomainIds],
+        },
         impactExplain: singleSlotFleetImpact.explain,
         activeAssignments: activeAssigns,
       };

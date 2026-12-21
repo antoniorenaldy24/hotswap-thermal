@@ -6,7 +6,7 @@
 
 .hs-shell {
   display: grid;
-  grid-template-rows: var(--hs-masthead-h) auto minmax(460px, 1fr) var(--hs-ticker-h);
+  grid-template-rows: auto auto minmax(460px, 1fr) var(--hs-ticker-h);
   min-block-size: 640px;
   block-size: 100dvb;
   inline-size: 100%;
@@ -15,12 +15,13 @@
   overflow: clip;
 }
 
-/* 1. Masthead (52px fixed drafting title block + 5 sheet tabs + search + capability chips) */
+/* 1. Masthead (Drafting title block + 5 sheet tabs + search + capability chips) */
 .hs-masthead {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  min-block-size: var(--hs-masthead-h);
   padding: 0 12px;
   background: var(--hs-bg-1);
   border-block-end: 1px solid var(--hs-line);
@@ -101,8 +102,14 @@
   flex-shrink: 0;
 }
 
+.hs-search-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .hs-search-box {
-  inline-size: 178px;
+  inline-size: 164px;
 }
 
 .hs-cap-strip {
@@ -276,10 +283,20 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 60fps Rack Wall Viewport */
+/* 60fps Rack Wall Stage Row: Unoccluded Canvas + Dedicated Right Spare-Cage Column (`UI-D2`) */
+.hs-wall-stage-row {
+  display: flex;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: clip;
+  background: var(--hs-bg-0);
+}
+
 .hs-wall-viewport {
   position: relative;
   flex: 1 1 auto;
+  min-inline-size: 0;
   min-block-size: 0;
   overflow: clip;
   background: var(--hs-bg-0);
@@ -322,26 +339,29 @@
   overflow: visible;
 }
 
-/* Right-edge Cage Docks layer aligned strictly to world-space band dock anchors (`M3`) */
+/* Dedicated Non-Occluding Right-Edge Spare Cage Docks (`UI-D2`: zero overlap over GPU cells) */
 .hs-cage-docks-bar {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
+  flex: 0 0 144px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 6px;
+  background: var(--hs-bg-1);
+  border-inline-start: 1px solid var(--hs-line);
+  overflow-y: auto;
+  min-block-size: 0;
 }
 
 .hs-cage-dock-card {
-  position: absolute;
-  inset-inline-end: 8px;
-  inline-size: 132px;
-  transform: translateY(-50%);
-  pointer-events: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 5px 7px;
-  background: var(--hs-bg-1);
+  background: var(--hs-bg-0);
   border: 1px solid var(--hs-line-strong);
   border-radius: 2px;
+  flex-shrink: 0;
 }
 
 .hs-cage-dock-head {
@@ -575,10 +595,49 @@
 }
 
 @media (max-width: 1179px) {
+  .hs-masthead {
+    flex-wrap: wrap;
+    padding: 6px 10px;
+    gap: 6px 10px;
+  }
+  .hs-title-block {
+    border-inline-end: 0;
+    padding-inline-end: 0;
+  }
+  .hs-tabs {
+    order: 3;
+    flex: 1 0 100%;
+    block-size: 32px;
+    border-block-start: 1px solid var(--hs-line);
+    padding-block-start: 2px;
+  }
+  .hs-masthead-right {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .hs-search-box {
+    inline-size: 132px;
+  }
   .hs-kpi-ledger {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .hs-workspace[data-drawer-open='true'] {
     grid-template-columns: minmax(0, 1fr) 360px;
+  }
+  .hs-wall-stage-row[data-drawer-open='true'] {
+    flex-direction: column;
+  }
+  .hs-wall-stage-row[data-drawer-open='true'] .hs-cage-docks-bar {
+    flex: 0 0 auto;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--hs-line);
+    padding: 4px 6px;
+  }
+  .hs-wall-stage-row[data-drawer-open='true'] .hs-cage-dock-card {
+    min-inline-size: 112px;
   }
 }

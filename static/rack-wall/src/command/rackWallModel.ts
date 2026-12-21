@@ -365,7 +365,7 @@ export function computeRackWallLayout(model: DecodedHallModel): RackWallLayout {
 
   const racksRightEdge =
     BAND_LABEL_GUTTER_X + maxRacksInBand * NODE_STRIP_W + Math.max(0, maxRacksInBand - 1) * RACK_GAP_X;
-  const worldWidth = racksRightEdge + 24 + DOCK_GUTTER_W;
+  const worldWidth = racksRightEdge + 20;
   const worldHeight =
     STAGE_PAD_TOP +
     Math.max(1, bands.length) * RACK_H +
@@ -373,7 +373,7 @@ export function computeRackWallLayout(model: DecodedHallModel): RackWallLayout {
     STAGE_PAD_BOTTOM;
 
   // Dock anchors on right edge: SPC-A..D aligned to bands 0..3, SPC-Z & OEM at lower right
-  const dockX = racksRightEdge + 36;
+  const dockX = racksRightEdge + 12;
   const dockAnchors = new Map<string, DockAnchor>();
   const rowSuffixMap: Record<string, number> = {
     'SPC-A': 0,
