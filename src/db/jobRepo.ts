@@ -3,7 +3,7 @@
  */
 import type { HintType, JobStatus, JobType } from '../contracts/enums';
 import type { DbClient } from './client';
-import { acquireJobMutex, releaseJobMutex, renewJobMutex } from './governor';
+import { acquireJobMutex, normalizeOwnerId, releaseJobMutex, renewJobMutex } from './governor';
 
 export { acquireJobMutex, releaseJobMutex, renewJobMutex };
 
@@ -91,10 +91,11 @@ export async function claimJobForExecution(
   workerId: string,
   leaseMs = 120_000,
 ): Promise<boolean> {
+  const safeWorker = normalizeOwnerId(workerId);
   const nowDb = await db.nowDbMs();
   const res = await db.execute(
     "UPDATE job SET status = 'RUNNING', queued_marker = NULL, lease_owner = ?, lease_until = ?, attempts = attempts + 1, updated_at = ? WHERE job_id = ? AND (status IN ('QUEUED', 'PAUSED_BUDGET') OR (status = 'RUNNING' AND lease_until < ?)) AND (lease_owner IS NULL OR lease_until < ?)",
-    [workerId, nowDb + leaseMs, nowDb, jobId, nowDb, nowDb],
+    [safeWorker, nowDb + leaseMs, nowDb, jobId, nowDb, nowDb],
   );
   return res.affectedRows === 1;
 }
@@ -109,24 +110,38 @@ export async function checkpointJobProgress(
     progressPpm: number;
     sqlMsDelta: number;
     lastError?: string | null;
+    extendLeaseMs?: number;
   },
 ): Promise<boolean> {
+  const safeWorker = normalizeOwnerId(params.workerId);
   const nowDb = await db.nowDbMs();
   const clearLease = params.status !== 'RUNNING';
   const res = await db.execute(
     clearLease
       ? 'UPDATE job SET status = ?, queued_marker = NULL, lease_owner = NULL, lease_until = 0, cursor_json = ?, progress_ppm = ?, sql_ms_total = sql_ms_total + ?, last_error = ?, updated_at = ? WHERE job_id = ? AND lease_owner = ?'
-      : 'UPDATE job SET status = ?, cursor_json = ?, progress_ppm = ?, sql_ms_total = sql_ms_total + ?, last_error = ?, updated_at = ? WHERE job_id = ? AND lease_owner = ?',
-    [
-      params.status,
-      params.cursorJson,
-      params.progressPpm,
-      params.sqlMsDelta,
-      params.lastError ?? null,
-      nowDb,
-      params.jobId,
-      params.workerId,
-    ],
+      : 'UPDATE job SET status = ?, lease_until = ?, cursor_json = ?, progress_ppm = ?, sql_ms_total = sql_ms_total + ?, last_error = ?, updated_at = ? WHERE job_id = ? AND lease_owner = ?',
+    clearLease
+      ? [
+          params.status,
+          params.cursorJson,
+          params.progressPpm,
+          params.sqlMsDelta,
+          params.lastError ?? null,
+          nowDb,
+          params.jobId,
+          safeWorker,
+        ]
+      : [
+          params.status,
+          nowDb + (params.extendLeaseMs ?? 120_000),
+          params.cursorJson,
+          params.progressPpm,
+          params.sqlMsDelta,
+          params.lastError ?? null,
+          nowDb,
+          params.jobId,
+          safeWorker,
+        ],
   );
   return res.affectedRows === 1;
 }

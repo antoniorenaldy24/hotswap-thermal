@@ -2421,6 +2421,41 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       return { ok: true, saved: parsed.data.cages.length };
     },
 
+    async deleteCage({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = z.object({ cageId: z.string().min(1).max(32) }).safeParse(payload);
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid cageId');
+      const cageId = parsed.data.cageId;
+
+      const [slots, heads, deltas] = await Promise.all([
+        rt.db.query<{ cnt: number | string }>('SELECT COUNT(*) AS cnt FROM topo_slot WHERE home_cage_id = ?', [cageId]),
+        rt.db.query<{ cnt: number | string }>(
+          'SELECT COUNT(*) AS cnt FROM cage_ledger_head WHERE cage_id = ? AND seq > 0',
+          [cageId],
+        ),
+        rt.db.query<{ cnt: number | string }>('SELECT COUNT(*) AS cnt FROM netbox_delta WHERE cage_id = ?', [cageId]),
+      ]);
+      if (Number(slots[0]?.cnt ?? 0) > 0 || Number(heads[0]?.cnt ?? 0) > 0 || Number(deltas[0]?.cnt ?? 0) > 0) {
+        throw new HotswapError(
+          'E_ILLEGAL_TRANSITION',
+          `Cannot delete cage ${cageId}: it is referenced by active topology, custody blocks, or NetBox deltas.`,
+        );
+      }
+
+      const del = await rt.db.execute('DELETE FROM spare_cage WHERE cage_id = ?', [cageId]);
+      const nowDb = await rt.db.nowDbMs();
+      await insertAuditLog(rt.db, {
+        auditId: generateUlid({ nowMs: () => nowDb }, rt.prng),
+        actorAaid: admin.accountId,
+        action: 'ADMIN_CAGE_DELETED',
+        subject: cageId,
+        detailsJson: JSON.stringify({ deletedRows: del.affectedRows }),
+        nowDbMs: nowDb,
+      });
+      return { ok: true, cageId, deleted: del.affectedRows > 0 };
+    },
+
     async createBridgeIssue({ payload }: { payload?: unknown }) {
       const rt = buildRuntime(deps);
       const admin = await rt.authz.requireAdmin();

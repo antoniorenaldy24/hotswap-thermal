@@ -48,11 +48,12 @@ import {
   acquireJobMutex,
   computeBudgetMaxStatements,
   computeSqlBudgetBackoffSeconds,
+  normalizeOwnerId,
   releaseJobMutex,
   SqlJobGovernor,
   withJobMutex,
 } from '../../src/db/governor';
-import { claimJobForExecution, enqueueJobRow } from '../../src/db/jobRepo';
+import { checkpointJobProgress, claimJobForExecution, enqueueJobRow } from '../../src/db/jobRepo';
 import { V001_MIGRATIONS } from '../../src/db/migrationsData';
 import {
   assertDemoSeedSafe,
@@ -427,6 +428,23 @@ describe('WP-04 Migrations, DbClient, SQL Governor & Repositories (T-DB-01..12, 
     // Empty string config value preserved (not coerced to null)
     await setAppConfig(db, 'empty.test', '', 'sys');
     expect(await getAppConfig(db, 'empty.test')).toBe('');
+
+    // Overlong (>26 char) worker/owner IDs normalize deterministically to <=26 chars for TiDB CHAR(26) parity
+    const longWorker = 'worker:01J00000000000000000000001';
+    expect(normalizeOwnerId(longWorker).length).toBeLessThanOrEqual(26);
+    const normJobId = mkId();
+    await enqueueJobRow(db, { jobId: normJobId, jobType: 'SEED_DEMO', paramsJson: '{}', createdBy: 'u1' });
+    expect(await claimJobForExecution(db, normJobId, longWorker, 60_000)).toBe(true);
+    expect(
+      await checkpointJobProgress(db, {
+        jobId: normJobId,
+        workerId: longWorker,
+        status: 'DONE',
+        cursorJson: '{}',
+        progressPpm: 1_000_000,
+        sqlMsDelta: 10,
+      }),
+    ).toBe(true);
 
     // Crashed RUNNING job with expired lease can be reclaimed by claimJobForExecution
     const stuckJobId = mkId();

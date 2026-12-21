@@ -278,6 +278,27 @@ export default function AdminPage() {
       bridgeIssueKey: c.bridgeIssueKey,
     }));
 
+  const onRemoveCage = async (idx: number, cageId: string) => {
+    const trimmed = cageId.trim();
+    const persisted = (setup?.cages ?? []).some((c) => c.cage_id === trimmed);
+    if (!persisted) {
+      setCages((prev) => prev.filter((_, i) => i !== idx));
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await invokeResolver('deleteCage', { cageId: trimmed });
+      setStatusMsg(`Removed empty cage ${trimmed}.`);
+      await loadSetup();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onSaveCages = async () => {
     if (cages.length === 0) return;
     setBusy(true);
@@ -615,7 +636,7 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
         <div class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} data-testid="admin-step-2">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title" style={{ margin: 0 }}>
-              STEP 2 · CAGES, TECH CAP (`tech_cap_swaps`) &amp; NETBOX BRIDGE BINDING
+              STEP 2 · CAGES, TECH CAP (tech_cap_swaps) &amp; NETBOX BRIDGE BINDING
             </h2>
             <button
               type="button"
@@ -749,6 +770,15 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
                       >
                         Bind existing
                       </button>
+                      <button
+                        type="button"
+                        class="hs-btn hs-btn-danger"
+                        disabled={busy}
+                        onClick={() => void onRemoveCage(idx, c.cageId)}
+                        data-testid={`btn-remove-cage-${c.cageId}`}
+                      >
+                        Remove
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -824,7 +854,9 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
               onClick={() => void onRotateSigningKey('CUSTODY')}
               data-testid="btn-rotate-custody-key"
             >
-              Rotate Custody Ed25519 Key
+              {(setup?.publicKeys?.custody.length ?? 0) === 0
+                ? 'Generate Custody Ed25519 Key'
+                : 'Rotate Custody Ed25519 Key'}
             </button>
             <button
               type="button"
@@ -833,7 +865,9 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
               onClick={() => void onRotateSigningKey('BRIDGE')}
               data-testid="btn-rotate-bridge-key"
             >
-              Rotate Bridge Ed25519 Key
+              {(setup?.publicKeys?.bridge.length ?? 0) === 0
+                ? 'Generate Bridge Ed25519 Key'
+                : 'Rotate Bridge Ed25519 Key'}
             </button>
           </div>
 
@@ -892,7 +926,7 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
       {step === 4 && (
         <div class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} data-testid="admin-step-4">
           <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title" style={{ margin: 0 }}>
-            STEP 4 · WEBTRIGGER ENDPOINTS &amp; `netbox-sync-agent` CONFIG
+            STEP 4 · WEBTRIGGER ENDPOINTS &amp; NETBOX-SYNC-AGENT CONFIG
           </h2>
 
           <dl class="hs-explain-kv">
@@ -947,7 +981,7 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
       {step === 5 && (
         <div class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} data-testid="admin-step-5">
           <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title" style={{ margin: 0 }}>
-            STEP 5 · WORKFLOW VALIDATOR (`verified-swap-gate`)
+            STEP 5 · WORKFLOW VALIDATOR (verified-swap-gate)
           </h2>
           <p style={{ margin: 0, fontSize: '12px', color: 'var(--hs-text-2)' }}>
             HOTSWAP-THERMAL requests zero <code>manage:jira-configuration</code> scope. Attach the{' '}
@@ -969,7 +1003,7 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
           </p>
 
           <div class="hs-portal-section" data-testid="validator-heartbeat-panel">
-            <div class="hs-meta">(a) PASSIVE VALIDATOR HEARTBEAT (`validator.lastSeen`)</div>
+            <div class="hs-meta">(a) PASSIVE VALIDATOR HEARTBEAT (validator.lastSeen)</div>
             <div class="hs-mono" style={{ fontSize: '12px', color: heartbeat?.at ? 'var(--hs-verified)' : 'var(--hs-warn)' }}>
               {heartbeat?.at && heartbeat.issueKey
                 ? `Invoked ${formatMinutesAgo(heartbeat.at)} on ${heartbeat.issueKey} ✓`
@@ -978,8 +1012,8 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
           </div>
 
           <div class="hs-portal-section" data-testid="validator-live-probe-panel">
-            <div class="hs-meta">(b) LIVE ATTACHMENT PROBE (`probeValidatorLive`)</div>
-            <p class="hs-meta" style={{ margin: 0 }}>
+            <div class="hs-meta">(b) LIVE ATTACHMENT PROBE (probeValidatorLive)</div>
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--hs-text-2)' }}>
               Creates a temporary probe issue + unverified wave, attempts Done transition as you, checks for validator
               enforcement, and deletes all probe artifacts.
             </p>

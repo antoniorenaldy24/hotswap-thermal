@@ -81,7 +81,7 @@ export async function runScheduledReaper(
   const jiraAsApp = deps?.jiraAsApp ?? createAsAppJiraPort();
 
   const nowDb = await db.nowDbMs();
-  const reaperId = `reaper:${generateUlid({ nowMs: () => nowDb }, prng)}`;
+  const reaperId = generateUlid({ nowMs: () => nowDb }, prng);
   await ensureSchemaReady(db, kvs, reaperId);
   const cfg = await getAppConfigV1(kvs).catch(() => null);
 

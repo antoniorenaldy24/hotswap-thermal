@@ -53,6 +53,7 @@ export interface SeederServiceDeps {
   jiraForArtifacts?: JiraRestPort;
   realtime?: RealtimePublisherPort;
   prng?: PrngPort;
+  onProgress?: (progressPpm: number) => Promise<void>;
 }
 
 export interface SeedDemoResult {
@@ -116,7 +117,13 @@ export async function seedDemoWorld(
     ],
   );
 
-  // S1: Profiles, Cages & ETAs
+  const report = async (ppm: number) => {
+    if (deps.onProgress) await deps.onProgress(ppm);
+  };
+
+  try {
+    await report(100_000);
+    // S1: Profiles, Cages & ETAs
   for (const cp of world.chassisProfiles) {
     await upsertChassisProfile(db, {
       chassis_type: cp.chassisType,
@@ -163,6 +170,7 @@ export async function seedDemoWorld(
   );
 
   await emitUiHint(db, deps.realtime, 'SEED_PROGRESS', { hall: 'H1' }, { nowDbMs: nowDb, batchKey: `seed:${batchId}`, prng });
+  await report(200_000);
 
   // S2: Slots (512-row chunks)
   const slotHomeCages: Record<string, string> = {};
@@ -243,6 +251,7 @@ export async function seedDemoWorld(
       demo_batch_id: batchId,
     })),
   );
+  await report(400_000);
 
   // S5: Serial units (IMPORTANT: version = 1 matches S6 genesis legs serialVersion = 1 so first post-seed move writes serialVersion = 2 for INV-09c!)
   const serialShardMap = new Map<string, string>();
@@ -297,6 +306,7 @@ export async function seedDemoWorld(
       demo_batch_id: batchId,
     })),
   );
+  await report(580_000);
 
   // S6: Genesis blocks per cage (chunked A4 under async lease, one A5 per cage)
   for (const cageId of [...serialMovesByCage.keys()].sort(compareAscii)) {
@@ -334,6 +344,7 @@ export async function seedDemoWorld(
       }
     }
   }
+  await report(760_000);
 
   // S7: Fault history
   for (const f of world.faultEvents) {
@@ -495,6 +506,7 @@ export async function seedDemoWorld(
       demo_batch_id: batchId,
     })),
   );
+  await report(900_000);
 
   // S11: Optional Jira demo artifacts (5 bridge issues, 2 closed historical waves, 1 RMA issue)
   const jiraArtifactsCreated: string[] = [];
@@ -549,6 +561,12 @@ export async function seedDemoWorld(
     netboxSnapshotId,
     telemetrySnapshotId,
   };
+  } catch (err) {
+    await db
+      .execute("UPDATE demo_batch SET status = 'FAILED' WHERE batch_id = ? AND status = 'SEEDING'", [batchId])
+      .catch(() => undefined);
+    throw err;
+  }
 }
 
 export { HotswapError };

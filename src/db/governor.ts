@@ -8,7 +8,17 @@
  * - Enforces interactive budget classes R / M1 / M2 assertion helpers (`T-PERF-10`).
  */
 import { HotswapError } from '../contracts/errors';
+import { sha256Hex } from '../core/ports';
 import type { DbClient, DbClock } from './client';
+
+/**
+ * Normalizes any mutex/lease owner identifier to <= 26 ASCII chars so TiDB `CHAR(26)`
+ * (`job_mutex.owner`, `job.lease_owner`) never truncates on write and breaks `WHERE owner = ?`.
+ */
+export function normalizeOwnerId(ownerId: string): string {
+  if (ownerId.length <= 26) return ownerId;
+  return sha256Hex(ownerId).slice(0, 26);
+}
 
 export const HEAVY_JOB_SQL_MS_PER_60S = 30_000;
 export const HEAVY_JOB_WINDOW_MS = 60_000;
@@ -133,6 +143,7 @@ export async function acquireJobMutex(
   ownerId: string,
   leaseMs: number,
 ): Promise<boolean> {
+  const safeOwner = normalizeOwnerId(ownerId);
   const nowDb = await db.nowDbMs();
   // Seed row idempotently if absent
   await db.execute(
@@ -141,7 +152,7 @@ export async function acquireJobMutex(
   );
   const res = await db.execute(
     'UPDATE job_mutex SET owner = ?, lease_until = ? WHERE mutex_key = ? AND (owner IS NULL OR lease_until < ? OR owner = ?)',
-    [ownerId, nowDb + leaseMs, mutexKey, nowDb, ownerId],
+    [safeOwner, nowDb + leaseMs, mutexKey, nowDb, safeOwner],
   );
   return res.affectedRows === 1;
 }
@@ -152,10 +163,11 @@ export async function renewJobMutex(
   ownerId: string,
   leaseMs: number,
 ): Promise<boolean> {
+  const safeOwner = normalizeOwnerId(ownerId);
   const nowDb = await db.nowDbMs();
   const res = await db.execute(
     'UPDATE job_mutex SET lease_until = ? WHERE mutex_key = ? AND owner = ?',
-    [nowDb + leaseMs, mutexKey, ownerId],
+    [nowDb + leaseMs, mutexKey, safeOwner],
   );
   return res.affectedRows === 1;
 }
@@ -165,9 +177,10 @@ export async function releaseJobMutex(
   mutexKey: string,
   ownerId: string,
 ): Promise<void> {
+  const safeOwner = normalizeOwnerId(ownerId);
   await db.execute(
     'UPDATE job_mutex SET owner = NULL, lease_until = 0 WHERE mutex_key = ? AND owner = ?',
-    [mutexKey, ownerId],
+    [mutexKey, safeOwner],
   );
 }
 

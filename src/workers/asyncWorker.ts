@@ -183,7 +183,7 @@ export async function processAsyncEvents(
     depsOverride?.realtime ?? new RealtimePublisher(createForgeRealtimeTransport(), nowMs);
   const queue = depsOverride?.queue ?? createForgeQueuePort();
   const mcpQueue = adaptQueueToMcpPush(queue);
-  const workerId = `worker:${generateUlid({ nowMs }, prng)}`;
+  const workerId = generateUlid({ nowMs }, prng);
 
   const list = Array.isArray(events) ? events : [events];
   const outcomes: ProcessedEventOutcome[] = [];
@@ -423,6 +423,17 @@ export async function processAsyncEvents(
         }
 
         case 'SEED_DEMO': {
+          const reportProgress = async (ppm: number) => {
+            if (!jobRow) return;
+            await checkpointJobProgress(db, {
+              jobId: jobRow.job_id,
+              workerId,
+              status: 'RUNNING',
+              cursorJson: JSON.stringify(nextCursor),
+              progressPpm: ppm,
+              sqlMsDelta: 0,
+            }).catch(() => undefined);
+          };
           detail = await withJobMutex(db, HEAVY_MUTEX_KEY, workerId, 300_000, async () =>
             seedDemoWorld(
               {
@@ -431,6 +442,7 @@ export async function processAsyncEvents(
                 jiraForArtifacts: jiraAsApp,
                 realtime,
                 prng,
+                onProgress: reportProgress,
               },
               {
                 seed: Number(paramsObj.seed ?? 20261222),
@@ -659,6 +671,7 @@ export async function processAsyncEvents(
         });
         outcomes.push({ jobId, jobType, status: 'PAUSED_BUDGET', detail: { backoffSec: delaySec } });
       } else {
+        console.error('[asyncWorker] job failed', { jobId, jobType, errMsg });
         if (jobRow) {
           await checkpointJobProgress(db, {
             jobId: jobRow.job_id,

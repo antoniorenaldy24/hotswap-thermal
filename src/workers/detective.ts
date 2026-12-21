@@ -207,7 +207,7 @@ export async function runDetectiveSweep(
   const jira = new JiraRestClient(jiraAsApp, { maxCalls: 250 });
 
   const nowDb = await db.nowDbMs();
-  const detectiveOwner = `detective:${generateUlid({ nowMs: () => nowDb }, prng)}`;
+  const detectiveOwner = generateUlid({ nowMs: () => nowDb }, prng);
 
   const report: DetectiveSweepReport = {
     ok: true,
