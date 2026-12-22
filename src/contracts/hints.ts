@@ -8,6 +8,7 @@ import { CageIdSchema, EpochMsSchema, SerialSchema, Sha256HexSchema, SlotPathSch
  */
 export const REALTIME_CHANNEL_FLEET = 'hotswap.v1.fleet';
 export const REALTIME_CHANNEL_AGENTS = 'hotswap.v1.agents';
+export const REALTIME_MAX_BYTES = 4096;
 
 export const HintV1Schema = z
   .object({

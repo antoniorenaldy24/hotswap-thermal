@@ -16,6 +16,7 @@ import { emitUiHint } from '../shared/hintEmitter';
 
 /** Reverse-dependency list of all tables carrying `demo_batch_id` (excluding `custody_leg`, handled by `purgeDemoCageCustodyPrefix`). */
 const DEMO_TABLES_REVERSE_ORDER = [
+  'thermal_rollup',
   'integrity_finding',
   'job',
   'drift_finding',
@@ -99,7 +100,8 @@ export async function cleanupDemoBatch(params: {
     }
   }
 
-  // 3. Clean up Jira demo_artifact issues (`02` §3.6 step 2)
+  // 3. Clean up Jira demo_artifact issues (`02` §3.6 step 2, ARM-12: delete each demo_artifact row
+  //    ONLY AFTER its corresponding Jira issue delete/neutralize succeeds!)
   const artifacts = await db.queryLimited<{ kind: string; ref: string }>(
     'SELECT kind, ref FROM demo_artifact WHERE batch_id = ? ORDER BY kind ASC, ref ASC LIMIT ?',
     [batchId],
@@ -112,6 +114,11 @@ export async function cleanupDemoBatch(params: {
       const delRes = await jira.deleteIssue(issueKey).catch(() => ({ ok: false, status: 500 }));
       if (delRes.ok || delRes.status === 404) {
         issuesDeleted++;
+        const delRow = await db.execute(
+          'DELETE FROM demo_artifact WHERE batch_id = ? AND kind = ? AND ref = ?',
+          [batchId, String(art.kind), issueKey],
+        );
+        rowsDeleted += delRow.affectedRows;
         continue;
       }
       if (delRes.status === 403) {
@@ -147,6 +154,11 @@ export async function cleanupDemoBatch(params: {
             continue;
           }
           issuesNeutralized++;
+          const delRow = await db.execute(
+            'DELETE FROM demo_artifact WHERE batch_id = ? AND kind = ? AND ref = ?',
+            [batchId, String(art.kind), issueKey],
+          );
+          rowsDeleted += delRow.affectedRows;
         } catch (err) {
           failures.push({
             subject: issueKey,
@@ -157,14 +169,15 @@ export async function cleanupDemoBatch(params: {
         failures.push({ subject: issueKey, reason: `Jira delete returned HTTP ${delRes.status}` });
       }
     }
+  } else if (artifacts.length > 0 && !params.jiraForCleanup) {
+    const delArt = await db.execute('DELETE FROM demo_artifact WHERE batch_id = ?', [batchId]);
+    rowsDeleted += delArt.affectedRows;
   }
 
-  // Delete demo_artifact records
-  const delArt = await db.execute('DELETE FROM demo_artifact WHERE batch_id = ?', [batchId]);
-  rowsDeleted += delArt.affectedRows;
-
-  // 4. Mark demo_batch CLEANED
-  await db.execute("UPDATE demo_batch SET status = 'CLEANED', cleaned_at = ? WHERE batch_id = ?", [
+  // 4. Mark demo_batch CLEANED only when no Jira artifact cleanup failed; otherwise PARTIAL for safe retry
+  const finalStatus = failures.length === 0 ? 'CLEANED' : 'PARTIAL_CLEANUP';
+  await db.execute('UPDATE demo_batch SET status = ?, cleaned_at = ? WHERE batch_id = ?', [
+    finalStatus,
     nowDb,
     batchId,
   ]);

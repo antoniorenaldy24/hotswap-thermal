@@ -357,6 +357,34 @@ export async function handleTelemetryIngest(
         if (!snap || snap.status !== 'UPLOADING' || body.chunkNo > Number(snap.expected_chunks)) {
           return { outputKey: 'invalid' };
         }
+        // ARM-13: Key SNAPSHOT_CHUNK idempotently by (snapshotId, chunkNo, chunkSha)
+        const computedChunkSha = sha256Hex(canonicalizeJson(body.rows));
+        if (body.chunkSha && body.chunkSha !== computedChunkSha) {
+          return { outputKey: 'invalid' };
+        }
+        const existingChunk = await db.query<{ chunk_sha: string }>(
+          'SELECT chunk_sha FROM snapshot_chunk_log WHERE snapshot_id = ? AND chunk_no = ? LIMIT 1',
+          [body.snapshotId, body.chunkNo],
+        );
+        if (existingChunk.length > 0) {
+          // Identical duplicate = idempotent no-op; conflicting content for same chunkNo = rejected!
+          return String(existingChunk[0]!.chunk_sha) === computedChunkSha
+            ? { outputKey: 'accepted' }
+            : { outputKey: 'invalid' };
+        }
+        const insLog = await db.execute(
+          'INSERT IGNORE INTO snapshot_chunk_log (snapshot_id, chunk_no, chunk_sha, row_count, received_at) VALUES (?, ?, ?, ?, ?)',
+          [body.snapshotId, body.chunkNo, computedChunkSha, body.rows.length, nowDb],
+        );
+        if (insLog.affectedRows === 0) {
+          const raced = await db.query<{ chunk_sha: string }>(
+            'SELECT chunk_sha FROM snapshot_chunk_log WHERE snapshot_id = ? AND chunk_no = ? LIMIT 1',
+            [body.snapshotId, body.chunkNo],
+          );
+          return raced[0] && String(raced[0].chunk_sha) === computedChunkSha
+            ? { outputKey: 'accepted' }
+            : { outputKey: 'invalid' };
+        }
         await insertSnapshotRowsBatch(
           db,
           body.rows.map((r) => ({
@@ -372,6 +400,32 @@ export async function handleTelemetryIngest(
           "UPDATE snapshot SET received_chunks = received_chunks + 1, row_count = row_count + ? WHERE snapshot_id = ? AND status = 'UPLOADING'",
           [body.rows.length, body.snapshotId],
         );
+        return { outputKey: 'accepted' };
+      }
+
+      case 'THERMAL_SAMPLES': {
+        // X2 Thermal Twin (`I-TWIN-1..2`): Rollups are NEVER written on interactive webtrigger paths;
+        // stage bounded batch in KVS + enqueue background APPLY_THERMAL_TELEMETRY job on 900s consumer!
+        const batchId = generateUlid({ nowMs: () => nowDb }, prng);
+        const batchKey = `thermal:batch:${batchId}`;
+        await kvs.set(batchKey, { samples: body.samples, keyId: auth.keyId, receivedAt: nowDb });
+        const jobId = generateUlid({ nowMs: () => nowDb }, prng);
+        const enq = await enqueueJobRow(db, {
+          jobId,
+          jobType: 'APPLY_THERMAL_TELEMETRY',
+          paramsJson: JSON.stringify({ batchKey, sampleCount: body.samples.length, keyId: auth.keyId }),
+          createdBy: `wt:${auth.keyId}`,
+          nowDbMs: nowDb,
+        });
+        if (enq.enqueued) {
+          await queue.pushOne({
+            body: {
+              jobId,
+              jobType: 'APPLY_THERMAL_TELEMETRY',
+              params: { batchKey, sampleCount: body.samples.length, keyId: auth.keyId },
+            },
+          });
+        }
         return { outputKey: 'accepted' };
       }
 

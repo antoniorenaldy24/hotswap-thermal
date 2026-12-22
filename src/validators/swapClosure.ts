@@ -1,15 +1,15 @@
 /**
- * `jira:workflowValidator` (`verified-swap-gate`, `06` §7.3, `02` §3.3.4, C3 & H4-P4, T-WF-01..10).
+ * Pure Read-Only `jira:workflowValidator` (`verified-swap-gate`, `ARM-7`, `06` §7.3, `02` §3.3.4, T-WF-01..10).
  *
+ * - Strictly READ-ONLY on wave state (NEVER closes/mutates `swap_wave` before Jira commits the transition!).
+ *   Wave closure (`VERIFIED -> CLOSED`) is handled AFTER transition commit by `jira:workflowPostFunction`
+ *   and `avi:jira:updated:issue` backstop (`src/triggers/wavePostTransition.ts`), plus nightly Detective.
  * - Upserts passive heartbeat `validator.lastSeen` on EVERY invocation (< 20 ms, zero `manage:jira-configuration`).
  * - Neutral ALLOW (`{ result: true }`) for non-HOTSWAP issues.
- * - Uses shared verbatim `queryLatestOpenAssignments` (`latestOpen(W)`) so superseded `FAILED_DOA` rows
- *   never block once `attempt+1` reaches `VERIFIED`, while latest `FAILED_DOA` / `INSTALLED_SCANNED` / `RESERVED` block.
- * - Verifies per-wave custody chain integrity (recomputing `entry_hash` including `LP(channel)` and confirming
- *   every wave block is canonical & seam-anchored) before returning ALLOW.
+ * - Uses shared verbatim `queryLatestOpenAssignments` (`latestOpen(W)`).
+ * - Verifies per-wave custody chain integrity (v2 soundness rules) before returning ALLOW.
  * - Fails CLOSED on any SQL error or > 4 s internal deadline.
  */
-import { closeVerifiedWave } from '../app/waves/waveCommitService';
 import { verifyCageChain } from '../core/custodyCrypto';
 import { compareAscii } from '../core/ports';
 import { DbClient } from '../db/client';
@@ -45,8 +45,6 @@ export interface ValidatorResponse {
 export interface ValidatorDeps {
   db?: DbClient;
   deadlineMs?: number;
-  /** Explicitly close a VERIFIED wave (`VERIFIED -> CLOSED`) upon ALLOW (default: when transition targets Done). */
-  closeOnResolve?: boolean;
 }
 
 function formatOpenStateDetail(scanState: string): string {
@@ -71,7 +69,6 @@ function formatOpenStateDetail(scanState: string): string {
 async function runValidationCore(
   db: DbClient,
   issueKey: string,
-  shouldCloseOnAllow: boolean,
 ): Promise<ValidatorResponse> {
   // 1. Lookup swap wave by issue key — neutral ALLOW for non-HOTSWAP issues
   //    (record passive heartbeat best-effort AFTER neutral check so heartbeat SQL hiccups never block unrelated issues)
@@ -199,16 +196,13 @@ async function runValidationCore(
     }
   }
 
-  // On a resolve/Done transition, idempotently close `VERIFIED -> CLOSED` & hand off `EXPEDITE_PENDING` (`02` §3.3.4)
-  if (wave.status === 'VERIFIED' && shouldCloseOnAllow) {
-    await closeVerifiedWave({ db }, { waveId: String(wave.wave_id) });
-  }
-
+  // ARM-7: Pure read-only validator — NEVER mutates swap_wave before Jira commits transition!
+  // `VERIFIED -> CLOSED` runs post-commit in `jira:workflowPostFunction` & `avi:jira:updated:issue` backstop.
   return { result: true };
 }
 
 /**
- * Injectable workflow validator function (`T-WF-01..10`).
+ * Injectable pure read-only workflow validator function (`ARM-7`, `T-WF-01..10`).
  */
 export async function validateSwapClosure(
   payload: ValidatorPayload,
@@ -222,10 +216,6 @@ export async function validateSwapClosure(
   const deadlineMs = deps?.deadlineMs ?? VALIDATOR_DEADLINE_MS;
   const db = deps?.db ?? new DbClient({ deadlineMs });
 
-  const shouldCloseOnAllow =
-    deps?.closeOnResolve === true ||
-    payload?.transition?.to?.statusCategory?.key?.toLowerCase() === 'done';
-
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeoutPromise = new Promise<ValidatorResponse>((resolve) => {
@@ -233,7 +223,7 @@ export async function validateSwapClosure(
         resolve({ result: false, errorMessage: VALIDATOR_FAIL_CLOSED_MESSAGE });
       }, deadlineMs);
     });
-    return await Promise.race([runValidationCore(db, issueKey, shouldCloseOnAllow), timeoutPromise]);
+    return await Promise.race([runValidationCore(db, issueKey), timeoutPromise]);
   } catch {
     return {
       result: false,

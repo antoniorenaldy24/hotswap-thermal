@@ -18,13 +18,14 @@
     "check-ddl": "tsx tools/check-ddl.ts",
     "copy-lint": "tsx tools/copy-lint.ts",
     "check-custody-deletes": "tsx tools/check-custody-deletes.ts",
+    "check-realtime-hints": "tsx tools/check-realtime-hints.ts",
     "mcp-closure-report": "tsx tools/mcp-closure-report.ts",
     "schemas": "tsx tools/generate-schemas.ts",
     "build:ui": "tsx tools/build-ui.ts",
     "check-ui-dist": "tsx tools/check-ui-dist.ts",
     "verify:dst": "tsx tools/run-dst.ts --seeds=100000",
     "verify:tidb": "tsx tools/run-tidb-lane.ts",
-    "gates": "npm run typecheck && npm run lint && npm run depcruise && npm run build:migrations && npm run check-manifest && npm run check-ddl && npm run copy-lint && npm run check-custody-deletes && npm run mcp-closure-report && npm run schemas && npm run build:ui && npm run check-ui-dist && npm run test"
+    "gates": "npm run typecheck && npm run lint && npm run depcruise && npm run build:migrations && npm run check-manifest && npm run check-ddl && npm run copy-lint && npm run check-custody-deletes && npm run check-realtime-hints && npm run mcp-closure-report && npm run schemas && npm run build:ui && npm run check-ui-dist && npm run test"
   },
   "dependencies": {
     "@forge/api": "^8.6.1",

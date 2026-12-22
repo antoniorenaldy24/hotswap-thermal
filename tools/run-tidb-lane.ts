@@ -179,20 +179,30 @@ async function main() {
   const fakeQueue = { push: async () => ({ jobId: 'q-tidb-1' }) };
 
   try {
-    // ── Probe 1: Full V000 + 41 V001 + 6 V002 migrations + idempotent re-run ──
+    // ── Probe 1: Full V000 + 41 V001 + 6 V002 + 3 V003 migrations + idempotent re-run ──
     const db1 = makeDb();
     const m1 = await ensureMigrationsLazy(db1, 'tidb-worker-1');
-    assert.equal(m1.appliedTables, 47, 'Expected 41 V001 + 6 V002 statements applied');
+    assert.equal(m1.appliedTables, 50, 'Expected 41 V001 + 6 V002 + 3 V003 statements applied');
     assert.equal(m1.skippedBecauseLocked, false);
 
-    // Idempotent second run (verifies TiDB 1060 Duplicate column handling on live V002 ALTERs!)
+    // Idempotent second run (verifies TiDB 1060 Duplicate column handling on live V002/V003 ALTERs!)
     const m2 = await ensureMigrationsLazy(makeDb(), 'tidb-worker-2');
-    assert.equal(m2.appliedTables, 47);
+    assert.equal(m2.appliedTables, 50);
 
     const tables = await makeDb().query<Record<string, string>>('SHOW TABLES');
-    assert.equal(tables.length, 43, `Expected exact 43 TiDB tables (41 V001 + 2 V002), got ${tables.length}`);
+    assert.equal(tables.length, 45, `Expected exact 45 TiDB tables (41 V001 + 2 V002 + 2 V003), got ${tables.length}`);
     await ensureSchemaReady(makeDb(), kvs, 'tidb-worker-ready');
-    console.log(`[TiDB Probe 1/9] PASS — ${serverVersion}: 43 tables live & V002 ALTER idempotency verified.`);
+    // Verify V003 schema objects exist and accept TiDB strict inserts/rollups
+    const nowInit = await makeDb().nowDbMs();
+    await makeDb().execute(
+      'INSERT INTO snapshot_chunk_log (snapshot_id, chunk_no, chunk_sha, row_count, received_at) VALUES (?, 1, ?, 1, ?) ON DUPLICATE KEY UPDATE row_count = VALUES(row_count)',
+      ['01JTIDBPROBE00000000000001', 'a'.repeat(64), nowInit],
+    );
+    await makeDb().execute(
+      'DELETE FROM snapshot_chunk_log WHERE snapshot_id = ? LIMIT 1',
+      ['01JTIDBPROBE00000000000001'],
+    );
+    console.log(`[TiDB Probe 1/9] PASS — ${serverVersion}: 45 tables live & V002/V003 ALTER idempotency verified.`);
 
     // ── Probe 2: Real TiDB nowDbMs(), strict DDL width enforcement (1406), tuple-IN, DELETE LIMIT ──
     const db2 = makeDb();

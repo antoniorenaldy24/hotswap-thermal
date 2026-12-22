@@ -3,12 +3,18 @@ import tseslint from 'typescript-eslint';
 import { noAsAppInMcpRule } from './eslint-rules/no-asapp-in-mcp.js';
 import { noRawSqlInterpRule } from './eslint-rules/no-raw-sql-interp.js';
 import { noStylePropRule } from './eslint-rules/no-style-prop.js';
+import { noSyncDetectiveInResolverRule } from './eslint-rules/no-sync-detective-in-resolver.js';
+import { noTamperOutsideSandboxRule } from './eslint-rules/no-tamper-outside-sandbox.js';
+import { noUnscopedAsAppRule } from './eslint-rules/no-unscoped-asapp.js';
 
 const hotswapPlugin = {
   rules: {
     'no-asapp-in-mcp': noAsAppInMcpRule,
     'no-raw-sql-interp': noRawSqlInterpRule,
     'no-style-prop': noStylePropRule,
+    'no-sync-detective-in-resolver': noSyncDetectiveInResolverRule,
+    'no-tamper-outside-sandbox': noTamperOutsideSandboxRule,
+    'no-unscoped-asapp': noUnscopedAsAppRule,
   },
 };
 
@@ -81,6 +87,27 @@ export default [
     },
     rules: {
       'hotswap/no-asapp-in-mcp': 'error',
+    },
+  },
+  // ARM-9 & ARM-10: No synchronous detective sweeps and no unscoped jiraAsApp in resolvers
+  {
+    files: ['src/resolvers/**/*.ts'],
+    plugins: {
+      hotswap: hotswapPlugin,
+    },
+    rules: {
+      'hotswap/no-sync-detective-in-resolver': 'error',
+      'hotswap/no-unscoped-asapp': 'error',
+    },
+  },
+  // X7 I-THEATER-2: Server-side tamper SQL MUST be strictly scoped to SPC-SANDBOX
+  {
+    files: ['src/app/tamper/**/*.ts'],
+    plugins: {
+      hotswap: hotswapPlugin,
+    },
+    rules: {
+      'hotswap/no-tamper-outside-sandbox': 'error',
     },
   },
 ];

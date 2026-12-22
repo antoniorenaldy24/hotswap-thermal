@@ -44,6 +44,11 @@ class NetboxConfig(BaseModel):
     url: str = ""
     token_env: str = "HOTSWAP_NETBOX_TOKEN"
     target_kind: Literal["MODULE", "INVENTORY_ITEM"] = "MODULE"
+    # ARM-13: Admin-configurable slot-name regex + canonical template (e.g. `h1-c2-r12-n03.GPU4` -> `H1.C2.R12.N03.G04`)
+    slot_name_regex: str = (
+        r"(?i)^(?P<hall>h\d+)[-_](?P<cage>c\d+)[-_](?P<rack>r\d+)[-_](?P<node>n\d+)[.:/]?(?:gpu|g)(?P<gpu>\d+)$"
+    )
+    slot_name_template: str = "{hall}.{cage}.{rack}.{node}.G{gpu:02d}"
 
 
 class AgentConfig(BaseModel):

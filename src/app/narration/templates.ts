@@ -99,5 +99,47 @@ export function renderDeterministicTemplate(facts: FactSheetV1): string {
       ];
       return lines.join('\n');
     }
+
+    case 'POSTMORTEM_DOSSIER': {
+      const lines = [
+        '## Summary',
+        `${facts.title} — Self-verifying wave postmortem and shift handover dossier.`,
+        ...(facts.displayStrings.length > 0 ? [`- Verified metrics: ${facts.displayStrings.join(' | ')}`] : []),
+        '',
+        '## Steps',
+        '1. Open the embedded HOTSWAP Proof Card macro to re-verify the exact-integer dual certificate live in your browser.',
+        '2. Inspect the signed custody chain anchor and per-slot verification timestamps.',
+        '3. Confirm any remaining follow-up expedite or bad-bay inspection actions before shift handover.',
+        '',
+        '## Safety',
+        '- Proof payloads are never embedded statically; the Confluence macro re-verifies against the live signed ledger.',
+        ...(factLines.length > 0 ? ['', '## Facts', ...factLines] : []),
+        '',
+        '## References',
+        `- Identifiers: ${refsLine}`,
+      ];
+      return lines.join('\n');
+    }
+
+    case 'OEM_RMA_DOSSIER': {
+      const lines = [
+        '## Summary',
+        `${facts.title} — Selective disclosure OEM RMA evidence dossier backed by Merkle inclusion proofs.`,
+        ...(facts.displayStrings.length > 0 ? [`- Evidence metrics: ${facts.displayStrings.join(' | ')}`] : []),
+        '',
+        '## Steps',
+        '1. Verify each disclosed serial custody leg against the Ed25519-signed EPOCH seal using the Merkle inclusion proof.',
+        '2. Review the deterministic burn-in diagnostic verdict and lineage repeat-failure history.',
+        '3. Confirm vendor replacement lot isolation or credit resolution.',
+        '',
+        '## Safety',
+        '- Selective disclosure via Merkle inclusion proof reveals only this target serial while omitting unrelated datacenter serials.',
+        ...(factLines.length > 0 ? ['', '## Facts', ...factLines] : []),
+        '',
+        '## References',
+        `- Identifiers: ${refsLine}`,
+      ];
+      return lines.join('\n');
+    }
   }
 }

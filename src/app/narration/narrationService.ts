@@ -16,7 +16,7 @@ import { renderDeterministicTemplate } from './templates';
 export const LLM_DRAFT_FACTS_KVS_PREFIX = 'llm:draft:facts:';
 
 export const NARRATION_SYSTEM_PROMPT =
-  'You are a technical writer. Use only facts in FACTS. Do not compute or infer new numbers. Output Markdown sections: Summary, Steps, Safety, References. Number only the Steps list.';
+  'You are a technical writer. Use ONLY facts present in FACTS (INV-10). Never compute, interpolate, or invent any number, dollar amount, percentage, identifier, URL, email, or raw log line. Output Markdown sections: Summary, Steps, Safety, References. Number only the Steps list.';
 
 export interface NarrationOutput {
   factDigest: string;

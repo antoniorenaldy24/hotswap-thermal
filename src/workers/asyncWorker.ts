@@ -27,6 +27,9 @@ import { planSwapWave } from '../app/planning/wavePlanService';
 import { generateLemonEscalationPack } from '../app/rma/rmaService';
 import { seedDemoWorld } from '../app/seeder/seederService';
 import { emitUiHint } from '../app/shared/hintEmitter';
+import { applyThermalTelemetryBatch } from '../app/thermal/thermalService';
+import { ThermalSampleV1Schema } from '../contracts/signals';
+import { runDetectiveSweep } from './detective';
 import { DbClient } from '../db/client';
 import {
   HEAVY_MUTEX_KEY,
@@ -612,6 +615,45 @@ export async function processAsyncEvents(
             }
             return res;
           });
+          break;
+        }
+
+        case 'DETECTIVE_SWEEP': {
+          // ARM-9: Async governed detective sweep under job_mutex('heavy') on 900s consumer
+          const fullSweep = Boolean(paramsObj.fullSweep);
+          detail = await withJobMutex(db, HEAVY_MUTEX_KEY, workerId, 600_000, async () =>
+            runDetectiveSweep({
+              db,
+              jiraAsApp,
+              kvs,
+              signer,
+              realtime,
+              prng,
+              nowMs,
+              fullSweep,
+            }),
+          );
+          break;
+        }
+
+        case 'APPLY_THERMAL_TELEMETRY': {
+          // X2 Thermal Twin: background-only thermal_rollup writes (`I-TWIN-1..2`)
+          const batchKey = String(paramsObj.batchKey ?? '');
+          if (!batchKey) throw new HotswapError('E_VALIDATION', 'APPLY_THERMAL_TELEMETRY missing batchKey');
+          const staged = await kvs.get<{ samples?: unknown[] }>(batchKey);
+          if (!staged || !Array.isArray(staged.samples)) {
+            detail = { batchKey, skipped: 'BATCH_NOT_FOUND' };
+            break;
+          }
+          const validSamples = staged.samples
+            .map((s) => ThermalSampleV1Schema.safeParse(s))
+            .filter((r) => r.success)
+            .map((r) => r.data);
+          detail = await applyThermalTelemetryBatch(
+            { db, realtime, prng },
+            { samples: validSamples, nowDbMs: nowMs() },
+          );
+          await kvs.delete(batchKey).catch(() => undefined);
           break;
         }
       }

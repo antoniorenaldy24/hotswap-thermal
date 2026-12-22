@@ -31,7 +31,9 @@ import {
 } from '../../db/inventoryRepo';
 import { executeCustodyMove } from '../../db/move';
 import {
+  casMarkRmaPendingTransition,
   casTransitionRmaCase,
+  clearRmaPendingTransition,
   insertBurnInResult,
   insertEscalationPack,
   insertRmaCase,
@@ -265,11 +267,41 @@ export async function transitionRmaCase(
 
   const outcome = nextRmaState(rma.state, params.event, evidence);
 
+  // ARM-6 Ledger-First RMA: Lock row with CAS `pending_target_state` BEFORE writing custody blocks!
+  // If custody append succeeds and process crashes before final CAS, Detective reconciles from ledger.
+  const hasCustodySideEffects = outcome.sideEffects.some(
+    (fx) =>
+      fx === 'SERIAL_TO_BURN_IN' ||
+      fx === 'CUSTODY_RMA_OUT' ||
+      fx === 'CUSTODY_RMA_RECEIVE_INHERIT_LINEAGE' ||
+      fx === 'CUSTODY_RESTOCK' ||
+      fx === 'OPEN_REPLACEMENT_RMA_CASE' ||
+      fx === 'CUSTODY_ARCHIVE_SERIAL',
+  );
+  let activeVersion = Number(rma.version);
+  if (hasCustodySideEffects) {
+    const marked = await casMarkRmaPendingTransition(db, {
+      rmaId: rma.rma_id,
+      expectedVersion: activeVersion,
+      expectedState: rma.state,
+      pendingTargetState: outcome.to,
+    });
+    if (!marked) {
+      throw new HotswapError(
+        'E_CONFLICT_CAS',
+        `Concurrent or pending RMA transition already active on ${rma.rma_id}`,
+      );
+    }
+    activeVersion += 1;
+  }
+
   const cageFromLoc = (): string => {
     const m = /^(?:bench|burnin|cage):([^:]+)/.exec(String(unit.location_ref));
     return m?.[1] ?? parseCageFromLastCustodyRef(unit.last_custody_ref) ?? 'SPC-Z';
   };
 
+  let custodyCommitted = false;
+  try {
   for (const fx of outcome.sideEffects) {
     switch (fx) {
       case 'SERIAL_TO_BURN_IN': {
@@ -301,6 +333,7 @@ export async function transitionRmaCase(
           nowDb,
           unit.serial,
         ]);
+        custodyCommitted = true;
         break;
       }
 
@@ -332,6 +365,7 @@ export async function transitionRmaCase(
           nowDbMs: nowDb,
           demoBatchId: rma.demo_batch_id,
         });
+        custodyCommitted = true;
         break;
       }
 
@@ -381,6 +415,7 @@ export async function transitionRmaCase(
           nowDb,
           repSerial,
         ]);
+        custodyCommitted = true;
         break;
       }
 
@@ -411,6 +446,7 @@ export async function transitionRmaCase(
           nowDbMs: nowDb,
           demoBatchId: rma.demo_batch_id,
         });
+        custodyCommitted = true;
         break;
       }
 
@@ -532,6 +568,7 @@ export async function transitionRmaCase(
           };
           await insertCustodySeal(db, seal, rma.demo_batch_id);
         }
+        custodyCommitted = true;
         break;
       }
 
@@ -539,11 +576,17 @@ export async function transitionRmaCase(
         break;
     }
   }
+  } catch (err) {
+    if (hasCustodySideEffects && !custodyCommitted) {
+      await clearRmaPendingTransition(db, rma.rma_id, activeVersion).catch(() => undefined);
+    }
+    throw err;
+  }
 
   const isClosing = outcome.to.startsWith('CLOSED_');
   const updated = await casTransitionRmaCase(db, {
     rmaId: rma.rma_id,
-    expectedVersion: Number(rma.version),
+    expectedVersion: activeVersion,
     expectedState: rma.state,
     nextState: outcome.to,
     oemRmaRef: evidence.oemRmaRef,

@@ -167,6 +167,7 @@ def push_snapshot_rows(
                 "v": 1,
                 "snapshotId": snap_id,
                 "chunkNo": idx,
+                "chunkSha": sha256_hex(canonicalize_json(chunk)),
                 "rows": chunk,
             }
             _post_signed_ingest(client, cfg, secret, chunk_body, now_sec_fn=now_sec, sleep_fn=sleep_fn)
@@ -189,6 +190,42 @@ def push_snapshot_rows(
     finally:
         if owned:
             client.close()
+
+
+def map_netbox_slot_name(
+    device: str,
+    bay: str,
+    *,
+    custom_slot_path: str | None = None,
+    slot_name_regex: str | None = None,
+    slot_name_template: str | None = None,
+) -> str:
+    """Maps NetBox device + bay names to canonical HOTSWAP SlotPath (`ARM-13`).
+
+    Supports explicit `hotswap_slot_path` custom field first, then admin-configurable
+    regex + format template (default maps `h1-c2-r12-n03` + `GPU4` -> `H1.C2.R12.N03.G04`).
+    """
+    if custom_slot_path and str(custom_slot_path).strip():
+        return str(custom_slot_path).strip()
+    combined = f"{device}.{bay}" if device and bay else (device or bay)
+    if not combined:
+        return ""
+    if slot_name_regex and slot_name_template:
+        m = re.match(slot_name_regex, combined.strip())
+        if m:
+            groups: dict[str, Any] = {}
+            for k, v in m.groupdict().items():
+                if v is None:
+                    continue
+                if k == "gpu" and v.isdigit():
+                    groups[k] = int(v)
+                else:
+                    groups[k] = v.upper()
+            try:
+                return slot_name_template.format(**groups)
+            except (KeyError, ValueError):
+                pass
+    return combined
 
 
 def export_rows_from_netbox(
@@ -221,8 +258,12 @@ def export_rows_from_netbox(
                 cf = item.get("custom_fields") or {}
                 device = (item.get("device") or {}).get("name") or ""
                 bay = (item.get("module_bay") or {}).get("name") or item.get("name") or ""
-                slot_path = cf.get("hotswap_slot_path") or (
-                    f"{device}.{bay}" if device and bay else ""
+                slot_path = map_netbox_slot_name(
+                    device,
+                    bay,
+                    custom_slot_path=cf.get("hotswap_slot_path"),
+                    slot_name_regex=cfg.netbox.slot_name_regex,
+                    slot_name_template=cfg.netbox.slot_name_template,
                 )
                 if not slot_path:
                     continue

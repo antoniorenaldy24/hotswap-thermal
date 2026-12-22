@@ -202,6 +202,48 @@ export function auditV002DdlSql(rawSql: string): DdlAuditResult {
   return { ok: errors.length === 0, errors, tableCount, enumTagsChecked };
 }
 
+export function auditV003DdlSql(rawSql: string): DdlAuditResult {
+  const errors: string[] = [];
+  const expanded = expandMigrationSql(rawSql);
+  const stmts = splitSqlStatements(expanded);
+
+  const forbidden: Array<[RegExp, string]> = [
+    [/\bFOREIGN\s+KEY\b/i, 'V003: FOREIGN KEY is unsupported in Forge SQL (TiDB)'],
+    [/\bREFERENCES\b/i, 'V003: REFERENCES constraint is unsupported in Forge SQL'],
+    [/\bWITH\s+RECURSIVE\b/i, 'V003: WITH RECURSIVE is unsupported in Forge SQL'],
+    [/\bAUTO_RANDOM\b/i, 'V003: AUTO_RANDOM 64-bit IDs corrupt JS JSON (> 2^53-1)'],
+    [/\bAUTO_INCREMENT\b/i, 'V003: AUTO_INCREMENT entity IDs violate INV-03'],
+  ];
+  for (const [re, msg] of forbidden) {
+    if (re.test(expanded)) errors.push(msg);
+  }
+  for (const leak of [/\bH64\b/, /\bAAID\b/, /\bDEMO\b/, /\bTXT\(\d+\)/]) {
+    if (leak.test(expanded)) {
+      errors.push(`V003: Unexpanded DDL macro matching ${String(leak)}`);
+    }
+  }
+
+  let tableCount = 0;
+  for (const stmt of stmts) {
+    if (/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+[a-z0-9_]+/i.test(stmt)) {
+      tableCount++;
+    } else if (!/^ALTER\s+TABLE\s+[a-z0-9_]+\s+ADD\s+COLUMN\s+/i.test(stmt)) {
+      errors.push(`V003: Unsupported DDL statement: ${stmt.slice(0, 60)}`);
+    }
+  }
+
+  const requiredV003: Array<[string, RegExp]> = [
+    ['rma_case.pending_target_state', /ALTER\s+TABLE\s+rma_case\s+ADD\s+COLUMN\s+pending_target_state\b/i],
+    ['thermal_rollup table', /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+thermal_rollup\b/i],
+    ['snapshot_chunk_log table', /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+snapshot_chunk_log\b/i],
+  ];
+  for (const [label, re] of requiredV003) {
+    if (!re.test(expanded)) errors.push(`V003: Missing required schema element: ${label}`);
+  }
+
+  return { ok: errors.length === 0, errors, tableCount, enumTagsChecked: 0 };
+}
+
 if (process.argv[1] && path.basename(process.argv[1]).startsWith('check-ddl')) {
   const ddlPath = path.join(process.cwd(), 'migrations', 'v001_init.sql');
   const res = auditDdlSql(fs.readFileSync(ddlPath, 'utf8'));
@@ -209,12 +251,16 @@ if (process.argv[1] && path.basename(process.argv[1]).startsWith('check-ddl')) {
   const resV002 = fs.existsSync(v002Path)
     ? auditV002DdlSql(fs.readFileSync(v002Path, 'utf8'))
     : { ok: true, errors: [], tableCount: 0, enumTagsChecked: 0 };
+  const v003Path = path.join(process.cwd(), 'migrations', 'v003_batch_e3.sql');
+  const resV003 = fs.existsSync(v003Path)
+    ? auditV003DdlSql(fs.readFileSync(v003Path, 'utf8'))
+    : { ok: true, errors: [], tableCount: 0, enumTagsChecked: 0 };
 
-  if (!res.ok || !resV002.ok) {
-    for (const e of [...res.errors, ...resV002.errors]) console.error(`[check-ddl] FAIL: ${e}`);
+  if (!res.ok || !resV002.ok || !resV003.ok) {
+    for (const e of [...res.errors, ...resV002.errors, ...resV003.errors]) console.error(`[check-ddl] FAIL: ${e}`);
     process.exit(1);
   }
   console.log(
-    `[check-ddl] PASS: ${res.tableCount} V001 + ${resV002.tableCount} V002 TiDB-legal tables, ${res.enumTagsChecked + resV002.enumTagsChecked} enum annotations match src/contracts/enums.ts.`,
+    `[check-ddl] PASS: ${res.tableCount} V001 + ${resV002.tableCount} V002 + ${resV003.tableCount} V003 TiDB-legal tables, ${res.enumTagsChecked + resV002.enumTagsChecked + resV003.enumTagsChecked} enum annotations match src/contracts/enums.ts.`,
   );
 }

@@ -255,6 +255,8 @@ export const JOB_TYPES = [
   'DRIFT_RUN',
   'SYNC_PORTAL_PARTICIPANTS',
   'PRUNE_CUSTODY',
+  'DETECTIVE_SWEEP',
+  'APPLY_THERMAL_TELEMETRY',
 ] as const;
 export const JobTypeSchema = z.enum(JOB_TYPES);
 export type JobType = z.infer<typeof JobTypeSchema>;
@@ -312,6 +314,8 @@ export const HINT_TYPES = [
   'DISPATCH_HOLD_CREATED',
   'DISPATCH_APPROVED',
   'DISPATCH_HOLD_EXPIRED',
+  'THERMAL_ALARM',
+  'DOSSIER_PUBLISHED',
 ] as const;
 export const HintTypeSchema = z.enum(HINT_TYPES);
 export type HintType = z.infer<typeof HintTypeSchema>;

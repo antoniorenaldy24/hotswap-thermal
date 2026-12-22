@@ -31,6 +31,9 @@ export const CERT_CHUNK_CLEANUP_AGE_MS = 24 * 3_600_000;
 export const STALE_RESERVATION_FINDING_MS = 24 * 3_600_000;
 export const UI_EVENT_TTL_MS = 86_400_000;
 export const AGENT_LEDGER_TTL_MS = 30 * 86_400_000;
+export const THERMAL_ROLLUP_1M_TTL_MS = 7 * 86_400_000;
+export const THERMAL_ROLLUP_15M_TTL_MS = 30 * 86_400_000;
+export const SNAPSHOT_CHUNK_LOG_TTL_MS = 7 * 86_400_000;
 export const TTL_DELETE_BATCH = 1000;
 export const TTL_DELETE_MAX_LOOPS = 10;
 
@@ -726,15 +729,16 @@ export async function runReaperSweep(
     wave_id: string;
     slot_path: string;
     assigned_serial: string | null;
+    demo_batch_id: string | null;
   }>(
-    "SELECT a.wave_id, a.slot_path, a.assigned_serial FROM swap_assignment a JOIN swap_wave w ON w.wave_id = a.wave_id LEFT JOIN serial_unit u ON u.serial = a.assigned_serial WHERE w.status = 'ACTIVE' AND a.scan_state = 'RESERVED' AND COALESCE(u.updated_at, w.created_at) <= ? LIMIT ?",
+    "SELECT a.wave_id, a.slot_path, a.assigned_serial, w.demo_batch_id FROM swap_assignment a JOIN swap_wave w ON w.wave_id = a.wave_id LEFT JOIN serial_unit u ON u.serial = a.assigned_serial WHERE w.status = 'ACTIVE' AND a.scan_state = 'RESERVED' AND COALESCE(u.updated_at, w.created_at) <= ? LIMIT ?",
     [nowDb - STALE_RESERVATION_FINDING_MS],
     100,
   );
   for (const sr of staleReserved) {
     const findingId = makeId();
     const ins = await db.execute(
-      "INSERT IGNORE INTO integrity_finding (finding_id, kind, subject_ref, severity, status, open_marker, details_json, detected_at, resolved_at, resolved_by, demo_batch_id) VALUES (?, 'STALE_RESERVATION', ?, 'MEDIUM', 'OPEN', 1, ?, ?, 0, NULL, NULL)",
+      "INSERT IGNORE INTO integrity_finding (finding_id, kind, subject_ref, severity, status, open_marker, details_json, detected_at, resolved_at, resolved_by, demo_batch_id) VALUES (?, 'STALE_RESERVATION', ?, 'MEDIUM', 'OPEN', 1, ?, ?, 0, NULL, ?)",
       [
         findingId,
         `${sr.wave_id}:${sr.slot_path}`,
@@ -744,6 +748,7 @@ export async function runReaperSweep(
           assignedSerial: sr.assigned_serial,
         }),
         nowDb,
+        sr.demo_batch_id ?? null,
       ],
     );
     if (ins.affectedRows === 1) {
@@ -771,12 +776,15 @@ export async function runReaperSweep(
   );
   summary.warnsCleared += warnRes.affectedRows;
 
-  // 8. TTL cleanup (`webhook_nonce`, `idempotency_record`, `ui_event`, `agent_call_ledger`) — DELETE ... LIMIT 1000 (<= 10 loops each, B7, I-MCP-2)
+  // 8. TTL cleanup (`webhook_nonce`, `idempotency_record`, `ui_event`, `agent_call_ledger`, `thermal_rollup`, `snapshot_chunk_log`)
   const ttlDeletes: Array<{ sql: string; cutoff: number }> = [
     { sql: 'DELETE FROM webhook_nonce WHERE expires_at < ? LIMIT 1000', cutoff: nowDb },
     { sql: 'DELETE FROM idempotency_record WHERE expires_at < ? LIMIT 1000', cutoff: nowDb },
     { sql: 'DELETE FROM ui_event WHERE created_at < ? LIMIT 1000', cutoff: nowDb - UI_EVENT_TTL_MS },
     { sql: 'DELETE FROM agent_call_ledger WHERE created_at < ? LIMIT 1000', cutoff: nowDb - AGENT_LEDGER_TTL_MS },
+    { sql: "DELETE FROM thermal_rollup WHERE bucket_kind = '1m' AND bucket_start_ms < ? LIMIT 1000", cutoff: nowDb - THERMAL_ROLLUP_1M_TTL_MS },
+    { sql: "DELETE FROM thermal_rollup WHERE bucket_kind = '15m' AND bucket_start_ms < ? LIMIT 1000", cutoff: nowDb - THERMAL_ROLLUP_15M_TTL_MS },
+    { sql: 'DELETE FROM snapshot_chunk_log WHERE received_at < ? LIMIT 1000', cutoff: nowDb - SNAPSHOT_CHUNK_LOG_TTL_MS },
   ];
   for (const td of ttlDeletes) {
     for (let loop = 0; loop < TTL_DELETE_MAX_LOOPS; loop++) {

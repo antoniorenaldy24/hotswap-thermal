@@ -161,17 +161,17 @@ describe('WP-04 Migrations, DbClient, SQL Governor & Repositories (T-DB-01..12, 
 
     expect(V001_MIGRATIONS.length).toBe(41);
     const first = await ensureMigrationsLazy(db, 'worker-1');
-    expect(first).toEqual({ appliedTables: 47, skippedBecauseLocked: false });
+    expect(first).toEqual({ appliedTables: 50, skippedBecauseLocked: false });
 
     // Re-running is idempotent
     const second = await ensureMigrationsLazy(db, 'worker-2');
-    expect(second).toEqual({ appliedTables: 47, skippedBecauseLocked: false });
+    expect(second).toEqual({ appliedTables: 50, skippedBecauseLocked: false });
 
-    // Verify all 43 physical tables exist (41 V001 + 2 V002: agent_call_ledger, dispatch_approval)
+    // Verify all 45 physical tables exist (41 V001 + 2 V002 + 2 V003: thermal_rollup, snapshot_chunk_log)
     const tables = await db.query<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name ASC",
     );
-    expect(tables.length).toBe(43);
+    expect(tables.length).toBe(45);
 
     // While another worker holds migrate mutex, lazy migration skips safely
     expect(await acquireJobMutex(db, 'migrate', 'holder-1', 60_000)).toBe(true);

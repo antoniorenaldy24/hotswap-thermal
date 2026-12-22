@@ -19,6 +19,7 @@ import {
   verifyCageChain,
   verifyGlobalWalkContinuity,
 } from '../core/custodyCrypto';
+import { rebuildProjectionsFromLedger } from '../core/projectionRebuilder';
 import { canonicalizeJson } from '../core/jcs';
 import { compareAscii, sha256Hex } from '../core/ports';
 import { generateUlid, type PrngPort } from '../core/ulid';
@@ -37,7 +38,7 @@ import {
   listAllCanonicalLegsForCage,
   listSigningKeys,
 } from '../db/custodyRepo';
-import { openIntegrityFinding } from '../db/securityRepo';
+import { getAppConfig, openIntegrityFinding, setAppConfig } from '../db/securityRepo';
 import { listSpareCages } from '../db/topoRepo';
 import { getWaveByIssueKey, queryLatestOpenAssignments } from '../db/waveRepo';
 import { createCryptoPrngPort, verifyEd25519 } from '../platform/crypto';
@@ -69,6 +70,43 @@ export interface DetectiveSweepDeps {
   skipEpochSeals?: boolean;
 }
 
+export const DETECTIVE_HEARTBEAT_CFG_KEY = 'detective.lastSuccessAt';
+export const DETECTIVE_STALE_ALARM_MS = 26 * 3_600_000; // 26 h staleness alarm (`ARM-9`)
+
+export interface DetectiveHealthStatus {
+  lastSuccessAt: number | null;
+  ageMs: number | null;
+  stale: boolean;
+  alarmMessage: string | null;
+}
+
+export async function getDetectiveHealthStatus(
+  db: DbClient,
+  nowMs?: number,
+): Promise<DetectiveHealthStatus> {
+  const now = nowMs ?? (await db.nowDbMs());
+  const raw = await getAppConfig(db, DETECTIVE_HEARTBEAT_CFG_KEY);
+  const lastSuccessAt = raw ? Number(raw) : null;
+  if (!lastSuccessAt || !Number.isFinite(lastSuccessAt) || lastSuccessAt <= 0) {
+    return {
+      lastSuccessAt: null,
+      ageMs: null,
+      stale: true,
+      alarmMessage: 'Detective sweep has never completed on this site.',
+    };
+  }
+  const ageMs = Math.max(0, now - lastSuccessAt);
+  const stale = ageMs > DETECTIVE_STALE_ALARM_MS;
+  return {
+    lastSuccessAt,
+    ageMs,
+    stale,
+    alarmMessage: stale
+      ? `Last successful detective sweep was ${Math.round(ageMs / 3_600_000)}h ago (> 26h threshold).`
+      : null,
+  };
+}
+
 export interface DetectiveSweepReport {
   ok: true;
   jqlIssuesChecked: number;
@@ -81,6 +119,8 @@ export interface DetectiveSweepReport {
   sigInvalids: number;
   walkBreaks: number;
   projectionDriftsRepaired: number;
+  ledgerRebuiltDriftsDetected: number;
+  pendingRmasReconciled: number;
   domainOverlaps: number;
   epochSealsCreated: number;
 }
@@ -221,6 +261,8 @@ export async function runDetectiveSweep(
     sigInvalids: 0,
     walkBreaks: 0,
     projectionDriftsRepaired: 0,
+    ledgerRebuiltDriftsDetected: 0,
+    pendingRmasReconciled: 0,
     domainOverlaps: 0,
     epochSealsCreated: 0,
   };
@@ -529,7 +571,66 @@ export async function runDetectiveSweep(
     }
   }
 
-  // 5. Projection drift (`topo_slot.installed_sn` vs ledger `serial_unit`, auto-repaired from ledger, `06` §7.3 step 4d)
+  // 5. Projection drift (`topo_slot.installed_sn` vs ledger `serial_unit` + ARM-6 rebuilt ledger cross-check,
+  //    ARM-9: NEVER overwrite in-flight slots with `claim_wave_id IS NOT NULL` or `slot_state = 'SWAP_IN_PROGRESS'`!)
+  const rebuilt =
+    allRetainedCanonicalLegs.length > 0 && prunedCages.size === 0
+      ? rebuildProjectionsFromLedger(allRetainedCanonicalLegs)
+      : null;
+
+  if (rebuilt) {
+    for (const [sn, proj] of rebuilt.serials) {
+      const liveLoc = serialLocMap.get(sn) ?? null;
+      if (liveLoc !== null && liveLoc !== proj.locationRef) {
+        report.ledgerRebuiltDriftsDetected++;
+        emittedIntegrityHint = true;
+        await openIntegrityFinding(db, {
+          findingId: generateUlid({ nowMs: () => nowDb }, prng),
+          kind: 'PROJECTION_DRIFT',
+          subjectRef: `serial:${sn}`,
+          severity: 'HIGH',
+          detailsJson: JSON.stringify({
+            serial: sn,
+            rebuiltLoc: proj.locationRef,
+            liveLoc,
+            lastIntentId: proj.lastIntentId,
+          }),
+          nowDbMs: nowDb,
+        });
+      }
+    }
+  }
+
+  // ARM-6: Reconcile any RMA case interrupted in `pending_target_state` after custody append committed
+  const pendingRmas = await db.queryLimited<{
+    rma_id: string;
+    serial: string;
+    state: string;
+    pending_target_state: string;
+    version: number;
+  }>(
+    'SELECT rma_id, serial, state, pending_target_state, version FROM rma_case WHERE pending_target_state IS NOT NULL LIMIT ?',
+    [],
+    100,
+  );
+  for (const pr of pendingRmas) {
+    const liveLoc = serialLocMap.get(String(pr.serial)) ?? '';
+    const target = String(pr.pending_target_state);
+    const ledgerMatchesTarget =
+      (target === 'SHIPPED' && liveLoc.startsWith('oem:')) ||
+      (target === 'CLOSED_NTF' && liveLoc.startsWith('burnin:')) ||
+      (target === 'CLOSED_RESTOCKED' && liveLoc.startsWith('cage:')) ||
+      ((target === 'CLOSED_CREDIT' || target === 'CLOSED_SCRAPPED') && liveLoc === 'external:archive');
+    if (ledgerMatchesTarget) {
+      const isClosing = target.startsWith('CLOSED_');
+      const rec = await db.execute(
+        'UPDATE rma_case SET state = ?, pending_target_state = NULL, closed_at = COALESCE(?, closed_at), version = version + 1, updated_at = ? WHERE rma_id = ? AND version = ?',
+        [target, isClosing ? nowDb : null, nowDb, String(pr.rma_id), Number(pr.version)],
+      );
+      if (rec.affectedRows === 1) report.pendingRmasReconciled++;
+    }
+  }
+
   const installedBySlot = new Map<string, string>();
   for (const [sn, loc] of serialLocMap) {
     if (loc.startsWith('slot:')) {
@@ -538,19 +639,29 @@ export async function runDetectiveSweep(
   }
   let sCursor: string | null = null;
   for (;;) {
-    const page: Array<{ slot_path: string; installed_sn: string | null; version: number }> =
+    const page: Array<{
+      slot_path: string;
+      installed_sn: string | null;
+      slot_state: string;
+      claim_wave_id: string | null;
+      version: number;
+    }> =
       sCursor === null
         ? await db.queryLimited(
-            'SELECT slot_path, installed_sn, version FROM topo_slot ORDER BY slot_path ASC LIMIT ?',
+            'SELECT slot_path, installed_sn, slot_state, claim_wave_id, version FROM topo_slot ORDER BY slot_path ASC LIMIT ?',
             [],
             5000,
           )
         : await db.queryLimited(
-            'SELECT slot_path, installed_sn, version FROM topo_slot WHERE slot_path > ? ORDER BY slot_path ASC LIMIT ?',
+            'SELECT slot_path, installed_sn, slot_state, claim_wave_id, version FROM topo_slot WHERE slot_path > ? ORDER BY slot_path ASC LIMIT ?',
             [sCursor],
             5000,
           );
     for (const slot of page) {
+      // ARM-9: NEVER overwrite in-flight swap slots or active wave claims!
+      if (slot.slot_state === 'SWAP_IN_PROGRESS' || slot.claim_wave_id !== null) {
+        continue;
+      }
       const sp = String(slot.slot_path);
       const projected = slot.installed_sn ? String(slot.installed_sn) : null;
       const ledgerSn = installedBySlot.get(sp) ?? null;
@@ -564,7 +675,7 @@ export async function runDetectiveSweep(
           nowDbMs: nowDb,
         });
         await db.execute(
-          'UPDATE topo_slot SET installed_sn = ?, version = version + 1, updated_at = ? WHERE slot_path = ? AND version = ?',
+          "UPDATE topo_slot SET installed_sn = ?, version = version + 1, updated_at = ? WHERE slot_path = ? AND version = ? AND claim_wave_id IS NULL AND slot_state <> 'SWAP_IN_PROGRESS'",
           [ledgerSn, nowDb, sp, Number(slot.version)],
         );
         report.projectionDriftsRepaired++;
@@ -606,6 +717,9 @@ export async function runDetectiveSweep(
     }
   }
 
+  // Record detective heartbeat for 26 h freshness monitoring (`ARM-9`)
+  await setAppConfig(db, DETECTIVE_HEARTBEAT_CFG_KEY, String(nowDb), 'system:detective', nowDb).catch(() => undefined);
+
   if (emittedIntegrityHint) {
     await emitUiHint(db, realtime, 'INTEGRITY_FINDING', {}, { nowDbMs: nowDb, prng });
   }
@@ -616,4 +730,9 @@ export async function runDetectiveSweep(
 /** Forge `nightly-detective` entrypoint (`manifest.yml`: `workers/detective.run`). */
 export async function run(): Promise<DetectiveSweepReport> {
   return runDetectiveSweep();
+}
+
+/** Forge `weekly-detective` entrypoint (`ARM-9`, `manifest.yml`: `workers/detective.runWeeklyFull`). */
+export async function runWeeklyFull(): Promise<DetectiveSweepReport> {
+  return runDetectiveSweep({ fullSweep: true });
 }

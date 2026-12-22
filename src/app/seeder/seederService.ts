@@ -12,6 +12,7 @@ import type { BlockMoveSpec } from '../../core/custodyCrypto';
 import { shardOf } from '../../core/custody/shardRouter';
 import { computeFaultDedupeHash } from '../../core/logParser';
 import { compareAscii, sha256Hex } from '../../core/ports';
+import { createXoshiro128StarStar } from '../../core/prng';
 import { canonicalizeJson } from '../../core/jcs';
 import {
   generateSeedWorld,
@@ -71,6 +72,18 @@ export interface SeedDemoResult {
 }
 
 /**
+ * ARM-12: Derives a deterministic 26-char Crockford Base32 ULID `batchId = H(seed, siteId)`
+ * so interrupted seed retries reuse the exact same batch identifier cleanly.
+ */
+export function deriveDeterministicBatchId(seed: number, siteId: string): string {
+  const digest = sha256Hex(`HOTSWAP-DEMO-BATCH-v1|${seed}|${siteId}`);
+  const prngSeed = parseInt(digest.slice(0, 8), 16) >>> 0;
+  const detPrng = createXoshiro128StarStar(prngSeed || 1);
+  const stableTs = 1_700_000_000_000 + (parseInt(digest.slice(8, 16), 16) % 100_000_000);
+  return generateUlid({ nowMs: () => stableTs }, detPrng);
+}
+
+/**
  * Executes the full S1–S13 deterministic seeder pipeline (`02` §3.6, T-DEMO-01..06).
  */
 export async function seedDemoWorld(
@@ -80,6 +93,7 @@ export async function seedDemoWorld(
     profile: SeedProfile;
     opsProjectKey: string;
     actorAaid: string;
+    siteId?: string;
     remoteHandsAaids?: readonly string[];
     nowDbMs?: number;
   },
@@ -89,7 +103,9 @@ export async function seedDemoWorld(
   const prng = deps.prng ?? createCryptoPrngPort();
   const halls = params.profile === 'L' ? ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8'] : ['H1'];
 
-  const batchId = generateUlid({ nowMs: () => nowDb }, prng);
+  const batchId = params.siteId
+    ? deriveDeterministicBatchId(params.seed, params.siteId)
+    : generateUlid({ nowMs: () => nowDb }, prng);
   const world = generateSeedWorld({
     seed: params.seed,
     profile: params.profile,

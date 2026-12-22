@@ -20,6 +20,7 @@ export interface RmaCaseRow {
   serial: string;
   lineage_id: string;
   state: RmaState;
+  pending_target_state?: RmaState | null;
   trigger_event_id: string | null;
   fault_axis: FaultAxis;
   oem_rma_ref: string | null;
@@ -97,6 +98,39 @@ export async function insertRmaCase(db: DbClient, row: Omit<RmaCaseRow, 'version
   );
 }
 
+/**
+ * ARM-6 Ledger-First RMA: Marks `pending_target_state` via versioned CAS BEFORE appending custody legs,
+ * preventing concurrent double-transitions and allowing crash reconciliation directly from the ledger.
+ */
+export async function casMarkRmaPendingTransition(
+  db: DbClient,
+  params: {
+    rmaId: string;
+    expectedVersion: number;
+    expectedState: RmaState;
+    pendingTargetState: RmaState;
+  },
+): Promise<boolean> {
+  const nowDb = await db.nowDbMs();
+  const res = await db.execute(
+    'UPDATE rma_case SET pending_target_state = ?, version = version + 1, updated_at = ? WHERE rma_id = ? AND version = ? AND state = ? AND pending_target_state IS NULL',
+    [params.pendingTargetState, nowDb, params.rmaId, params.expectedVersion, params.expectedState],
+  );
+  return res.affectedRows === 1;
+}
+
+export async function clearRmaPendingTransition(
+  db: DbClient,
+  rmaId: string,
+  expectedVersion: number,
+): Promise<void> {
+  const nowDb = await db.nowDbMs();
+  await db.execute(
+    'UPDATE rma_case SET pending_target_state = NULL, version = version + 1, updated_at = ? WHERE rma_id = ? AND version = ? AND pending_target_state IS NOT NULL',
+    [nowDb, rmaId, expectedVersion],
+  );
+}
+
 export async function casTransitionRmaCase(
   db: DbClient,
   params: {
@@ -111,7 +145,7 @@ export async function casTransitionRmaCase(
 ): Promise<boolean> {
   const nowDb = await db.nowDbMs();
   const res = await db.execute(
-    'UPDATE rma_case SET state = ?, oem_rma_ref = COALESCE(?, oem_rma_ref), replacement_serial = COALESCE(?, replacement_serial), closed_at = COALESCE(?, closed_at), version = version + 1, updated_at = ? WHERE rma_id = ? AND version = ? AND state = ?',
+    'UPDATE rma_case SET state = ?, pending_target_state = NULL, oem_rma_ref = COALESCE(?, oem_rma_ref), replacement_serial = COALESCE(?, replacement_serial), closed_at = COALESCE(?, closed_at), version = version + 1, updated_at = ? WHERE rma_id = ? AND version = ? AND state = ?',
     [
       params.nextState,
       params.oemRmaRef ?? null,

@@ -10,6 +10,9 @@ const EXPECTED_SCOPES = [
   'read:servicedesk-request',
   'write:servicedesk-request',
   'storage:app',
+  'read:page:confluence',
+  'write:page:confluence',
+  'read:space:confluence',
 ] as const;
 
 export interface ManifestAuditResult {
@@ -51,13 +54,13 @@ export function auditManifest(repoRoot: string): ManifestAuditResult {
     errors.push('INV-01 violation: remote permissions.content MUST NOT be present in manifest.yml');
   }
 
-  // 2. Exact 6 least-privilege scopes (T-SEC-01, H4-P3)
+  // 2. Exact 9 least-privilege product scopes (6 Jira/JSM/storage + 3 Confluence Evidence Room; 0 external egress)
   const scopes = getStringArray(permissions.scopes);
   const missingScopes = EXPECTED_SCOPES.filter((s) => !scopes.includes(s));
   const extraScopes = scopes.filter((s) => !(EXPECTED_SCOPES as readonly string[]).includes(s));
   if (missingScopes.length > 0 || extraScopes.length > 0 || scopes.length !== EXPECTED_SCOPES.length) {
     errors.push(
-      `T-SEC-01 violation: permissions.scopes must equal exact 6 scopes [${EXPECTED_SCOPES.join(', ')}]; missing=[${missingScopes.join(', ')}] extra=[${extraScopes.join(', ')}]`,
+      `T-SEC-01 violation: permissions.scopes must equal exact ${EXPECTED_SCOPES.length} product scopes [${EXPECTED_SCOPES.join(', ')}]; missing=[${missingScopes.join(', ')}] extra=[${extraScopes.join(', ')}]`,
     );
   }
 
@@ -148,11 +151,11 @@ export function auditManifest(repoRoot: string): ManifestAuditResult {
     }
   }
 
-  // 7. Functions exist on disk (9 core + MCP_TOOL_NAMES.length handlers = 26)
+  // 7. Functions exist on disk (12 core/trigger/postfn/weekly + MCP_TOOL_NAMES.length handlers = 29)
   const functions = Array.isArray(modules.function)
     ? (modules.function as Array<Record<string, unknown>>)
     : [];
-  const expectedFunctions = 9 + MCP_TOOL_NAMES.length;
+  const expectedFunctions = 12 + MCP_TOOL_NAMES.length;
   if (functions.length !== expectedFunctions) {
     errors.push(`Expected ${expectedFunctions} functions in manifest.yml, found ${functions.length}`);
   }

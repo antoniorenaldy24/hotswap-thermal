@@ -9,7 +9,7 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { UpdateQueryResponse } from '@forge/sql';
 import { DbClient, type DbClientOptions, type SqlDriver, type SqlPrimitive } from '../../src/db/client';
-import { V001_MIGRATIONS, V002_MIGRATIONS } from '../../src/db/migrationsData';
+import { V001_MIGRATIONS, V002_MIGRATIONS, V003_MIGRATIONS } from '../../src/db/migrationsData';
 
 export interface VirtualDbClock {
   nowMs(): number;
@@ -160,7 +160,7 @@ export function createTidbTestHarness(options: {
   };
 
   if (options.applyAll41Migrations !== false) {
-    for (const m of [...V001_MIGRATIONS, ...V002_MIGRATIONS]) {
+    for (const m of [...V001_MIGRATIONS, ...V002_MIGRATIONS, ...V003_MIGRATIONS]) {
       for (const stmt of convertTidbDdlToSqlite(m.sql)) {
         sqlite.exec(stmt);
       }

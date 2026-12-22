@@ -131,6 +131,26 @@ import {
 import { getWaveById, getWaveByIssueKey } from '../db/waveRepo';
 import { MCP_LAST_INVOKED_KVS_KEY } from '../mcp/compose';
 import { MCP_HANDLER_MAP } from '../mcp/handlers';
+import { importTopologyFromAssets } from '../app/assets/assetsTopologyService';
+import { AUTOMATION_RULE_PACK } from '../app/automation/rulePack';
+import { exploreDemoHallOneClick, getHallTimeline } from '../app/cinema/hallTimelineService';
+import { publishEvidenceDossier, resolveProofCard } from '../app/evidence/dossierService';
+import { planPrePositioningFromDb } from '../app/planning/prepositionService';
+import {
+  getTamperSandboxBundle,
+  runTamperMutationMatrix,
+} from '../app/tamper/tamperTheaterService';
+import { getHallThermalTwinState, runHallCduWhatIf } from '../app/thermal/thermalService';
+import {
+  computeIndustryImpactProjection,
+  INDUSTRY_LENSES,
+  type IndustryLensId,
+} from '../core/industryLenses';
+import {
+  ConfluenceRestClient,
+  createAsUserConfluencePort,
+  type AsUserConfluencePort,
+} from '../platform/confluence/confluenceClient';
 import { createCryptoPrngPort, verifyEd25519 } from '../platform/crypto';
 import { createAsAppJiraPort, type AsAppJiraPort } from '../platform/jira/asAppPort';
 import { createAsUserJiraPort, type AsUserJiraPort } from '../platform/jira/asUserPort';
@@ -155,7 +175,7 @@ import {
   RealtimePublisher,
   type RealtimePublisherPort,
 } from '../platform/realtime';
-import { runDetectiveSweep } from '../workers/detective';
+import { getDetectiveHealthStatus } from '../workers/detective';
 import { ensureSchemaReady } from '../workers/migrate';
 import { pollPropertyMailboxAcks } from '../workers/jobs/propertyMailbox';
 
@@ -163,6 +183,7 @@ export interface MainResolverRuntimeDeps {
   db?: DbClient;
   jiraAsUser?: AsUserJiraPort;
   jiraAsApp?: AsAppJiraPort;
+  confluenceAsUser?: AsUserConfluencePort;
   kvs?: KvsPort;
   signer?: KvsSignerPort;
   realtime?: RealtimePublisherPort;
@@ -244,6 +265,7 @@ function buildRuntime(deps?: MainResolverRuntimeDeps) {
   const kvs = deps?.kvs ?? createForgeKvsPort();
   const jiraAsUser = deps?.jiraAsUser ?? createAsUserJiraPort();
   const jiraAsApp = deps?.jiraAsApp ?? createAsAppJiraPort();
+  const confluenceAsUser = deps?.confluenceAsUser ?? createAsUserConfluencePort();
   const signer = deps?.signer ?? createKvsSigner(kvs);
   const realtime =
     deps?.realtime ?? new RealtimePublisher(createForgeRealtimeTransport(), nowMs);
@@ -272,6 +294,7 @@ function buildRuntime(deps?: MainResolverRuntimeDeps) {
     kvs,
     jiraAsUser,
     jiraAsApp,
+    confluenceAsUser,
     signer,
     realtime,
     queue,
@@ -1949,7 +1972,12 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
     // -------------------------------------------------------------------------
     async startDriftRun({ payload }: { payload?: unknown }) {
       const rt = buildRuntime(deps);
-      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      // ARM-10: Require admin + Stage-B editable check across cages before initiating fleet-wide drift job
+      const admin = await rt.authz.requireAdmin();
+      const allCages = await listAllCageIds(rt.db);
+      if (allCages.length > 0) {
+        await rt.authz.checkStageBCages(rt.db, allCages, 'EDIT_ISSUES', 'REQUIRE_ALL');
+      }
       const parsed = z
         .object({
           netboxSnapshotId: UlidSchema.optional(),
@@ -1986,13 +2014,13 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         runId,
         netboxSnapshotId,
         telemetrySnapshotId: telemetrySnapshotId ?? null,
-        actorAaid: stageA.accountId,
+        actorAaid: admin.accountId,
       };
       const enq = await enqueueJobRow(rt.db, {
         jobId,
         jobType: 'DRIFT_RUN',
         paramsJson: JSON.stringify(paramsObj),
-        createdBy: stageA.accountId,
+        createdBy: admin.accountId,
         nowDbMs: nowDb,
       });
       if (enq.enqueued) {
@@ -2267,7 +2295,8 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
 
     async syncMailboxNow({ payload }: { payload?: unknown }) {
       const rt = buildRuntime(deps);
-      await rt.authz.requireStageA('EDIT_ISSUES');
+      // ARM-10: Require admin + per-cage Stage-B verification before any app-level mailbox fan-out!
+      await rt.authz.requireAdmin();
       const parsed = z.object({ issueKey: z.string().min(1).max(32).optional() }).safeParse(payload ?? {});
       if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid issueKey');
 
@@ -2293,6 +2322,11 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
             );
           }
           await rt.authz.checkStageBWave(rt.db, String(wave.wave_id), 'EDIT_ISSUES', 'REQUIRE_ALL');
+        }
+      } else {
+        const allCages = await listAllCageIds(rt.db);
+        if (allCages.length > 0) {
+          await rt.authz.checkStageBCages(rt.db, allCages, 'EDIT_ISSUES', 'REQUIRE_ALL');
         }
       }
 
@@ -2845,19 +2879,35 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
 
     async runDetectiveNow({ payload }: { payload?: unknown }) {
       const rt = buildRuntime(deps);
-      await rt.authz.requireAdmin();
+      const admin = await rt.authz.requireAdmin();
       const parsed = z.object({ fullSweep: z.boolean().optional() }).safeParse(payload ?? {});
-      const report = await runDetectiveSweep({
-        db: rt.db,
-        jiraAsApp: rt.jiraAsApp,
-        kvs: rt.kvs,
-        signer: rt.signer,
-        realtime: rt.realtime,
-        prng: rt.prng,
-        nowMs: rt.nowMs,
-        fullSweep: parsed.success ? parsed.data.fullSweep : false,
+      const fullSweep = parsed.success ? Boolean(parsed.data.fullSweep) : false;
+      // ARM-9: Enqueue DETECTIVE_SWEEP onto 900s consumer under job_mutex('heavy') instead of synchronous resolver run
+      const nowDb = await rt.db.nowDbMs();
+      const jobId = generateUlid({ nowMs: () => nowDb }, rt.prng);
+      const paramsObj = { fullSweep, actorAaid: admin.accountId };
+      const enq = await enqueueJobRow(rt.db, {
+        jobId,
+        jobType: 'DETECTIVE_SWEEP',
+        coalesceKey: fullSweep ? 'detective:full' : 'detective:recent',
+        paramsJson: JSON.stringify(paramsObj),
+        createdBy: admin.accountId,
+        nowDbMs: nowDb,
+        resolveExistingOnCoalesce: true,
       });
-      return report;
+      if (enq.enqueued) {
+        await rt.queue.pushOne({
+          body: { jobId: enq.jobId, jobType: 'DETECTIVE_SWEEP', params: paramsObj },
+        });
+      }
+      return { ok: true, queued: true, jobId: enq.jobId, coalesced: !enq.enqueued, fullSweep };
+    },
+
+    async getDetectiveHealth() {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const health = await getDetectiveHealthStatus(rt.db);
+      return { ok: true, ...health };
     },
 
     async createEpochSeal({ payload }: { payload?: unknown }) {
@@ -3035,6 +3085,293 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         },
       );
       return { ok: true, ...res };
+    },
+
+    // -------------------------------------------------------------------------
+    // Batch E3 Frontier Resolvers (`X1`, `X2`, `X3`, `X4a/b`, `X5`, `X6`, `X7`, `X9`)
+    // -------------------------------------------------------------------------
+    async getHallTimeline({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          hall: z.string().min(1).max(16).default('H1'),
+          fromMs: z.number().int().min(0).optional(),
+          toMs: z.number().int().min(0).optional(),
+          cursor: z.string().max(128).nullable().optional(),
+          limit: z.number().int().min(1).max(2000).optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid getHallTimeline input');
+      const allCages = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCages, 'BROWSE_PROJECTS', 'FILTER');
+      const page = await getHallTimeline(rt.db, {
+        ...parsed.data,
+        permittedCages: sb.permittedCages,
+      });
+      return { ok: true, ...page };
+    },
+
+    async exploreDemoHallOneClick({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = z
+        .object({
+          seed: z.number().int().min(1).max(2_147_483_647).optional(),
+          profile: z.enum(['S', 'L']).optional(),
+          fallbackProjectKey: z.string().regex(/^[A-Z][A-Z0-9_]{1,15}$/).optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid exploreDemoHallOneClick input');
+      return exploreDemoHallOneClick(
+        {
+          db: rt.db,
+          jiraAsUser: rt.jiraAsUser,
+          kvs: rt.kvs,
+          queue: rt.queue,
+          realtime: rt.realtime,
+          prng: rt.prng,
+        },
+        {
+          actorAaid: admin.accountId,
+          ...parsed.data,
+        },
+      );
+    },
+
+    async getThermalTwinState({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          hall: z.string().min(1).max(16).default('H1'),
+          seedFallback: z.boolean().optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid getThermalTwinState input');
+      const allCages = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCages, 'BROWSE_PROJECTS', 'FILTER');
+      const twin = await getHallThermalTwinState(rt.db, {
+        hall: parsed.data.hall,
+        permittedCages: sb.permittedCages,
+        seedFallback: parsed.data.seedFallback,
+      });
+      return { ok: true, ...twin };
+    },
+
+    async simulateCduFailure({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          hall: z.string().min(1).max(16).default('H1'),
+          targetRows: z.array(z.string().min(1).max(16)).min(1).max(16).default(['C4']),
+          residualFlowFraction: z.number().min(0.05).max(1).default(0.15),
+          horizonSec: z.number().int().min(30).max(3600).default(600),
+          spareCapMode: SpareCapModeSchema.optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid simulateCduFailure input');
+      const allCages = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCages, 'BROWSE_PROJECTS', 'FILTER');
+      const res = await runHallCduWhatIf(rt.db, {
+        ...parsed.data,
+        permittedCages: sb.permittedCages,
+      });
+      return { ok: true, ...res };
+    },
+
+    async computeParetoFrontier({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const res = await MCP_HANDLER_MAP['pareto-frontier'](payload ?? {}, {
+        db: rt.db,
+        jira: rt.jiraAsUser,
+        kvs: rt.kvs,
+        signer: rt.signer,
+        realtime: rt.realtime,
+        mcpQueue: rt.mcpQueue,
+        prng: rt.prng,
+        nowMs: rt.nowMs,
+        source: 'UI',
+      });
+      if (!res.ok) throw new HotswapError(res.error.code, res.error.message, res.error.details);
+      return { ok: true, ...(res.data as Record<string, unknown>), proof: res.proof };
+    },
+
+    async runCounterfactualOracle({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const res = await MCP_HANDLER_MAP['simulate-counterfactual'](payload ?? {}, {
+        db: rt.db,
+        jira: rt.jiraAsUser,
+        kvs: rt.kvs,
+        signer: rt.signer,
+        realtime: rt.realtime,
+        mcpQueue: rt.mcpQueue,
+        prng: rt.prng,
+        nowMs: rt.nowMs,
+        source: 'UI',
+      });
+      if (!res.ok) throw new HotswapError(res.error.code, res.error.message, res.error.details);
+      return { ok: true, ...(res.data as Record<string, unknown>), proof: res.proof };
+    },
+
+    async planPrePositioningWave({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          hall: z.string().min(1).max(16).default('H1'),
+          defaultTransferCents: z.number().int().min(0).max(5_000_000).optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid planPrePositioningWave input');
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      const allCages = await listAllCageIds(rt.db);
+      const sb = await rt.authz.checkStageBCages(rt.db, allCages, 'BROWSE_PROJECTS', 'FILTER');
+      const res = await planPrePositioningFromDb(rt.db, {
+        hall: parsed.data.hall,
+        permittedCages: sb.permittedCages,
+        idleRateCentsGpuHr: cfg?.idleRateCentsGpuHr,
+        defaultTransferCents: parsed.data.defaultTransferCents,
+      });
+      return { ok: true, ...res };
+    },
+
+    async getTamperSandboxBundle({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          cageId: z.string().min(1).max(32).optional(),
+          waveId: UlidSchema.optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid getTamperSandboxBundle input');
+      const bundle = await getTamperSandboxBundle(rt.db, parsed.data);
+      return { ok: true, bundle };
+    },
+
+    async runTamperMutationMatrix() {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      return runTamperMutationMatrix({ db: rt.db });
+    },
+
+    async resolveProofCard({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          waveId: UlidSchema.optional(),
+          serial: z.string().min(1).max(64).optional(),
+          cageId: z.string().min(1).max(32).optional(),
+          sealId: UlidSchema.optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid resolveProofCard input');
+      const card = await resolveProofCard(rt.db, {
+        ...parsed.data,
+        assertWaveBrowsable: async (wid) => {
+          await rt.authz.checkStageBWave(rt.db, wid, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+        },
+        assertCageBrowsable: async (cid) => {
+          await rt.authz.checkStageBCages(rt.db, [cid], 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+        },
+      });
+      return { ok: true, card };
+    },
+
+    async probeConfluenceSpaces() {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const client = new ConfluenceRestClient(rt.confluenceAsUser);
+      const res = await client.probeSpaces(25);
+      return { ok: true, ...res };
+    },
+
+    async publishEvidenceDossier({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          kind: z.enum(['POSTMORTEM_DOSSIER', 'OEM_RMA_DOSSIER']),
+          spaceId: z.string().min(1).max(64).optional(),
+          waveId: UlidSchema.optional(),
+          serial: z.string().min(1).max(64).optional(),
+          cageId: z.string().min(1).max(32).optional(),
+          dryPreviewOnly: z.boolean().optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid publishEvidenceDossier input');
+      if (parsed.data.waveId) {
+        await rt.authz.checkStageBWave(rt.db, parsed.data.waveId, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+      }
+      if (parsed.data.cageId) {
+        await rt.authz.checkStageBCages(rt.db, [parsed.data.cageId], 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+      }
+      return publishEvidenceDossier(
+        {
+          db: rt.db,
+          confluence: rt.confluenceAsUser,
+          llm: rt.getLlm(),
+          realtime: rt.realtime,
+          prng: rt.prng,
+        },
+        {
+          ...parsed.data,
+          actorAaid: stageA.accountId,
+        },
+      );
+    },
+
+    async importTopologyFromAssets({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireAdmin();
+      const parsed = z
+        .object({
+          aqlQuery: z.string().min(1).max(500).optional(),
+          workspaceId: z.string().min(1).max(64).optional(),
+          maxResults: z.number().int().min(1).max(500).optional(),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid importTopologyFromAssets input');
+      const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
+      return importTopologyFromAssets(
+        { db: rt.db, jira: rt.jiraAsUser, prng: rt.prng },
+        {
+          opsProjectKey: cfg?.opsProjectKey ?? 'ITO',
+          ...parsed.data,
+        },
+      );
+    },
+
+    async getAutomationRulePack() {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      return { ok: true, rules: AUTOMATION_RULE_PACK };
+    },
+
+    async getIndustryLenses({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          lensId: z
+            .enum(['AI_GPU_CLUSTER', 'MEDICAL_MRI_CRYO', 'TELECOM_5G_BASEBAND', 'OFFSHORE_WIND_CONVERTER'])
+            .optional(),
+          fleetUnits: z.number().int().min(10).max(100_000).optional(),
+          monthlyFaultRatePct: z.number().min(0.1).max(10).optional(),
+          solverSavingsPct: z.number().min(1).max(50).optional(),
+        })
+        .safeParse(payload ?? {});
+      const data = parsed.success ? parsed.data : {};
+      const projection = computeIndustryImpactProjection({
+        lensId: (data.lensId ?? 'AI_GPU_CLUSTER') as IndustryLensId,
+        fleetUnits: data.fleetUnits ?? 2048,
+        monthlyFaultRatePct: data.monthlyFaultRatePct,
+        solverSavingsPct: data.solverSavingsPct,
+      });
+      return { ok: true, lenses: INDUSTRY_LENSES, projection };
     },
   };
 }

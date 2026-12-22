@@ -1,5 +1,6 @@
-# HOTSWAP-THERMAL — Production manifest.yml v2.2 (SSOT 01 §2.6 + X8 Proof-Carrying MCP)
-# Counts: 17 actions, 17 on rovo:mcp, 5 on rovo:agent, 26 functions, 6 scopes, 2 static webtriggers.
+# HOTSWAP-THERMAL — Production manifest.yml v3.0 (Grand-Prize Elevation: X1-X9 + ARM-1..14)
+# Counts: 17 actions, 17 on rovo:mcp, 6 on automation:actionProvider, 5 on rovo:agent, 29 functions,
+# 9 product-only scopes (6 Jira/JSM/storage + 3 optional Confluence), 2 static webtriggers, 0 external egress.
 # Verified by tools/check-manifest.ts AND Atlassian `forge lint` (S0-G01).
 
 modules:
@@ -39,13 +40,60 @@ modules:
       unlicensedAccess:
         - customer
         - unlicensed
+  jiraServiceManagement:queuePage:
+    - key: hotswap-dispatch-board
+      title: Remote-Hands Dispatch Board
+      resource: rack-wall-ui
+      resolver:
+        function: main-resolver
+  dashboards:widget:
+    - key: hotswap-noc-widget
+      title: HOTSWAP NOC Wallboard & Agent ATC
+      description: Live $/hr offline impact, certified swap waves, and Agent Air-Traffic Control feed.
+      resource: rack-wall-ui
+      resolver:
+        function: main-resolver
+      thumbnail: resource:rack-wall-ui;icon.svg
+  jira:customField:
+    - key: hotswap-gpu-slot
+      name: HOTSWAP GPU Slot
+      description: Canonical HOTSWAP datacenter GPU slot path (e.g. H1.C2.R12.N03.G04) searchable in JQL.
+      type: string
+  macro:
+    - key: hotswap-proof-card
+      title: HOTSWAP Live Proof Card
+      description: Self-verifying dual certificate and Merkle selective-disclosure custody proof card.
+      resource: rack-wall-ui
+      resolver:
+        function: main-resolver
+  confluence:contentAction:
+    - key: hotswap-postmortem-act
+      title: Generate HOTSWAP Postmortem / Handover
+      resource: rack-wall-ui
+      resolver:
+        function: main-resolver
 
   jira:workflowValidator:
     - key: verified-swap-gate
       name: HOTSWAP Verified Serial Custody Gate
-      description: Blocks wave closure on ordinary Jira transitions until every
+      description: Pure read-only gate blocking wave closure on ordinary Jira transitions until every
         assignment is VERIFIED with an intact cage custody chain.
       function: validate-swap-closure
+  jira:workflowPostFunction:
+    - key: close-wave-postfunc
+      name: HOTSWAP Close Verified Wave
+      description: Runs after Jira commits a Done transition to idempotently close a VERIFIED swap wave
+        and hand off EXPEDITE_PENDING assignments (ARM-7).
+      function: close-wave-postfn
+  automation:actionProvider:
+    - key: hotswap-automation
+      actions:
+        - report-fault
+        - parse-nvidia-log
+        - plan-wave
+        - verify-certificate
+        - lot-health
+        - where-is-serial
 
   jira:entityProperty:
     - key: hotswap-dcim-delta-prop
@@ -556,12 +604,19 @@ modules:
     - key: nightly-detective
       function: scheduled-detective
       interval: day
+    - key: weekly-detective
+      function: weekly-detective-fn
+      interval: week
   trigger:
     - key: lifecycle-migrate-trigger
       function: lifecycle-migrate
       events:
         - avi:forge:installed:app
         - avi:forge:upgraded:app
+    - key: issue-updated-backstop
+      function: issue-upd-backstop
+      events:
+        - avi:jira:updated:issue
 
   function:
     - key: main-resolver
@@ -617,6 +672,13 @@ modules:
     - key: scheduled-detective
       handler: workers/detective.run
       timeoutSeconds: 900
+    - key: weekly-detective-fn
+      handler: workers/detective.runWeeklyFull
+      timeoutSeconds: 900
+    - key: close-wave-postfn
+      handler: triggers/wavePostTransition.closeWavePostFunction
+    - key: issue-upd-backstop
+      handler: triggers/wavePostTransition.onIssueUpdated
     - key: lifecycle-migrate
       handler: workers/migrate.run
 
@@ -632,6 +694,11 @@ app:
   id: ari:cloud:ecosystem::app/204477de-4a5b-4473-a50e-e91d2c799570
   runtime:
     name: nodejs24.x
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
   rovo:
     tag: hotswap
     description: Deterministic GPU fault triage, certified spares planning, signed
@@ -652,3 +719,6 @@ permissions:
     - read:servicedesk-request
     - write:servicedesk-request
     - storage:app
+    - read:page:confluence
+    - write:page:confluence
+    - read:space:confluence

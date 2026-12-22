@@ -9,6 +9,8 @@ export const FactSheetKindSchema = z.enum([
   'COVER_LETTER',
   'CAPTAIN_PROSE',
   'WAVE_SUMMARY',
+  'POSTMORTEM_DOSSIER',
+  'OEM_RMA_DOSSIER',
 ]);
 export type FactSheetKind = z.infer<typeof FactSheetKindSchema>;
 

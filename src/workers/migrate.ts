@@ -1,6 +1,11 @@
 import { migrationRunner } from '@forge/sql';
 import { HotswapError } from '../contracts/errors';
-import { V000_S0_APP_CONFIG_MIGRATION, V001_MIGRATIONS, V002_MIGRATIONS } from '../db/migrationsData';
+import {
+  V000_S0_APP_CONFIG_MIGRATION,
+  V001_MIGRATIONS,
+  V002_MIGRATIONS,
+  V003_MIGRATIONS,
+} from '../db/migrationsData';
 import type { DbClient } from '../db/client';
 import { acquireJobMutex, MIGRATE_MUTEX_KEY, releaseJobMutex } from '../db/governor';
 
@@ -19,17 +24,21 @@ export async function run(): Promise<{ ok: true; applied: string[]; totalEnqueue
   for (const m of V002_MIGRATIONS) {
     chain = chain.enqueue(m.name, m.sql);
   }
+  for (const m of V003_MIGRATIONS) {
+    chain = chain.enqueue(m.name, m.sql);
+  }
 
   const applied = await chain.run();
   return {
     ok: true,
     applied,
-    totalEnqueued: 1 + V001_MIGRATIONS.length + V002_MIGRATIONS.length,
+    totalEnqueued: 1 + V001_MIGRATIONS.length + V002_MIGRATIONS.length + V003_MIGRATIONS.length,
   };
 }
 
 export const SCHEMA_V001_READY_KVS_KEY = 'schema:v001:ready';
 export const SCHEMA_V002_READY_KVS_KEY = 'schema:v002:ready';
+export const SCHEMA_V003_READY_KVS_KEY = 'schema:v003:ready';
 
 export interface SchemaReadyKvsLike {
   get<T = unknown>(key: string): Promise<T | undefined>;
@@ -52,22 +61,27 @@ export async function ensureSchemaReady(
   kvs: SchemaReadyKvsLike | undefined,
   ownerId: string,
 ): Promise<{ ready: boolean; migratedNow: boolean }> {
-  const cached = kvs ? await kvs.get<number>(SCHEMA_V002_READY_KVS_KEY).catch(() => undefined) : undefined;
+  const cached = kvs ? await kvs.get<number>(SCHEMA_V003_READY_KVS_KEY).catch(() => undefined) : undefined;
   if (cached === 1) {
     return { ready: true, migratedNow: false };
   }
 
   try {
+    // I-NS-3: Probe final tables across V001, V002, and V003 before caching readiness
     await db.query('SELECT 1 AS ok FROM demo_artifact LIMIT 1');
     await db.query('SELECT lease_epoch FROM cage_ledger_head LIMIT 1');
     await db.query('SELECT 1 AS ok FROM dispatch_approval LIMIT 1');
+    await db.query('SELECT pending_target_state FROM rma_case LIMIT 1');
+    await db.query('SELECT 1 AS ok FROM thermal_rollup LIMIT 1');
+    await db.query('SELECT 1 AS ok FROM snapshot_chunk_log LIMIT 1');
     if (kvs) {
+      await kvs.set(SCHEMA_V003_READY_KVS_KEY, 1).catch(() => undefined);
       await kvs.set(SCHEMA_V002_READY_KVS_KEY, 1).catch(() => undefined);
       await kvs.set(SCHEMA_V001_READY_KVS_KEY, 1).catch(() => undefined);
     }
     return { ready: true, migratedNow: false };
   } catch {
-    const totalExpected = V001_MIGRATIONS.length + V002_MIGRATIONS.length;
+    const totalExpected = V001_MIGRATIONS.length + V002_MIGRATIONS.length + V003_MIGRATIONS.length;
     const res = await ensureMigrationsLazy(db, ownerId, 120_000);
     if (res.skippedBecauseLocked || res.appliedTables < totalExpected) {
       throw new HotswapError(
@@ -82,6 +96,7 @@ export async function ensureSchemaReady(
       );
     }
     if (kvs) {
+      await kvs.set(SCHEMA_V003_READY_KVS_KEY, 1).catch(() => undefined);
       await kvs.set(SCHEMA_V002_READY_KVS_KEY, 1).catch(() => undefined);
       await kvs.set(SCHEMA_V001_READY_KVS_KEY, 1).catch(() => undefined);
     }
@@ -117,8 +132,8 @@ export async function ensureMigrationsLazy(
       await Promise.all(slice.map((m) => db.executeDDL(m.sql)));
       appliedTables += slice.length;
     }
-    // Apply V002 sequentially so multiple ALTER TABLEs on the same table (`swap_wave`) never race in TiDB online DDL
-    for (const m of V002_MIGRATIONS) {
+    // Apply V002 + V003 sequentially so multiple ALTER TABLEs on the same table never race in TiDB online DDL
+    for (const m of [...V002_MIGRATIONS, ...V003_MIGRATIONS]) {
       try {
         await db.executeDDL(m.sql);
       } catch (err) {
