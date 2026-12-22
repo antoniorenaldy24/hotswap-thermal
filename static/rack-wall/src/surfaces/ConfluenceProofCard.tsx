@@ -6,6 +6,7 @@
  * - Flags superseded waves (`supersededByWaveId`) and displays active + retired signing `keyHistory` (`I-DOSSIER-2`).
  * - ZERO JSX `style={{}}` props, ZERO external egress, respects Confluence host light/dark theme!
  */
+import '../../../shared/zodJitless';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import type { DualCertificateV1 } from '../../../../src/contracts/certificate';
 import { verifyDualCertificate } from '../../../../src/core/dualCertificate';

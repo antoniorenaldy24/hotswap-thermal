@@ -198,6 +198,16 @@ export function lintDistJsContent(js: string, relFile: string): string[] {
   if (/['"`]blob:/i.test(cleaned)) {
     violations.push(`${relFile}: blob: URI is forbidden under strict Forge CSP (UI-D8)`);
   }
+  // Zod v4 strict-CSP invariant: any chunk bundling Zod's Function("") eval probe MUST execute
+  // `z.config({ jitless: true })` inside that same chunk before any dependent schema chunk runs.
+  if (cleaned.includes('Function(``)') || cleaned.includes('Function("")') || cleaned.includes("Function('')")) {
+    const setsJitless = /jitless\s*:\s*(?:!0|true)/.test(cleaned);
+    if (!setsJitless) {
+      violations.push(
+        `${relFile}: bundles Zod Function("") probe without co-located jitless:true init (causes live script-src: eval CSP violation!)`,
+      );
+    }
+  }
   for (const url of findDisallowedUrls(js, true)) {
     violations.push(`${relFile}: disallowed external URL "${url}"`);
   }

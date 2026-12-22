@@ -84,10 +84,43 @@ describe('UI-D1 / UI-D8: check-ui-dist CSP, Art Direction & Budget Gate', () => 
     expect(errs.some((e) => e.includes('evil.example.com'))).toBe(true);
   });
 
-  it('passes cleanly on the real built static/*/dist bundles', () => {
+  it('passes cleanly on the real built static/*/dist bundles and executes zero Function() eval probes on cold import', async () => {
     const res = auditUiDist(process.cwd());
     expect(res.violations).toEqual([]);
     expect(res.ok).toBe(true);
     expect(res.filesChecked).toBeGreaterThanOrEqual(4);
+
+    // Cold-start runtime CSP proof: importing the REAL built zod-jitless + global-page + lazy-proof-card
+    // chunks must NEVER invoke `Function(...)` (zero `script-src: eval` violations under strict Forge CSP).
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { pathToFileURL } = await import('node:url');
+    const assetsDir = path.join(process.cwd(), 'static', 'rack-wall', 'dist', 'assets');
+    const files = fs.readdirSync(assetsDir);
+    const zodChunk = files.find((f) => f.startsWith('zod-jitless-') && f.endsWith('.js'));
+    const globalChunk = files.find((f) => f.startsWith('global-page-') && f.endsWith('.js'));
+    expect(zodChunk).toBeTruthy();
+    expect(globalChunk).toBeTruthy();
+
+    const OrigFunction = globalThis.Function;
+    let fnCalls = 0;
+    const TrappedFunction = new Proxy(OrigFunction, {
+      apply(target, thisArg, argArray) {
+        fnCalls++;
+        return Reflect.apply(target, thisArg, argArray);
+      },
+      construct(target, argArray, newTarget) {
+        fnCalls++;
+        return Reflect.construct(target, argArray, newTarget);
+      },
+    });
+    (globalThis as unknown as { Function: FunctionConstructor }).Function = TrappedFunction;
+    try {
+      await import(pathToFileURL(path.join(assetsDir, zodChunk!)).href + '?cspCheck=1');
+      await import(pathToFileURL(path.join(assetsDir, globalChunk!)).href + '?cspCheck=1');
+    } finally {
+      (globalThis as unknown as { Function: FunctionConstructor }).Function = OrigFunction;
+    }
+    expect(fnCalls).toBe(0);
   });
 });

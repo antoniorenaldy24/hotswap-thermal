@@ -40,10 +40,24 @@ function buildRackWallCodeSplitting() {
             norm.includes('/node_modules/preact/') ||
             norm.includes('/node_modules/@forge/bridge/') ||
             norm.includes('/static/shared/bridge.ts') ||
+            norm.includes('/static/shared/domStyle.ts') ||
+            norm.includes('/static/shared/glyphs.tsx') ||
+            norm.includes('/src/core/explain.ts') ||
             norm.includes('/static/shared/guilloche.ts') ||
             norm.includes('/static/shared/GuillocheSeal.tsx') ||
             norm.includes('/static/shared/LineageRingsSvg.tsx') ||
             norm.includes('/static/shared/FallbackModals.tsx')
+          );
+        },
+      },
+      {
+        name: 'zod-jitless',
+        priority: 34,
+        test: (id: string) => {
+          const norm = id.replace(/\\/g, '/');
+          return (
+            norm.includes('/node_modules/zod/') ||
+            norm.includes('/static/shared/zodJitless.ts')
           );
         },
       },
@@ -58,8 +72,27 @@ function buildRackWallCodeSplitting() {
         test: (id: string) => id.replace(/\\/g, '/').includes('/surfaces/AdminPage'),
       },
       {
+        name: 'global-page',
+        priority: 28,
+        test: (id: string) => {
+          const norm = id.replace(/\\/g, '/');
+          return (
+            norm.includes('/surfaces/GlobalPage') ||
+            (norm.includes('/command/') && !norm.includes('/command/HallCinemaBar')) ||
+            norm.includes('/static/shared/realtimeClient.ts') ||
+            norm.includes('/static/shared/verifyClient.ts') ||
+            norm.includes('/static/shared/certVerifyCore.ts') ||
+            norm.includes('/static/shared/ChassisCutaway.tsx') ||
+            norm.includes('/static/shared/ExplainPopover.tsx') ||
+            norm.includes('/static/shared/palette.ts') ||
+            norm.includes('/src/core/') ||
+            (norm.includes('/src/contracts/') && !norm.includes('/src/contracts/mcp.ts'))
+          );
+        },
+      },
+      {
         name: 'lazy-proof-card',
-        priority: 30,
+        priority: 25,
         test: (id: string) => {
           const norm = id.replace(/\\/g, '/');
           return (
@@ -70,40 +103,18 @@ function buildRackWallCodeSplitting() {
       },
       {
         name: 'lazy-noc-widget',
-        priority: 30,
+        priority: 25,
         test: (id: string) => id.replace(/\\/g, '/').includes('/surfaces/NocWidget'),
       },
       {
         name: 'lazy-dispatch-board',
-        priority: 30,
+        priority: 25,
         test: (id: string) => id.replace(/\\/g, '/').includes('/surfaces/DispatchBoardPage'),
       },
       {
         name: 'lazy-cinema',
-        priority: 29,
+        priority: 25,
         test: (id: string) => id.replace(/\\/g, '/').includes('/command/HallCinemaBar'),
-      },
-      {
-        name: 'global-page',
-        priority: 28,
-        test: (id: string) => {
-          const norm = id.replace(/\\/g, '/');
-          return (
-            norm.includes('/surfaces/GlobalPage') ||
-            (norm.includes('/command/') && !norm.includes('/command/HallCinemaBar')) ||
-            norm.includes('/static/shared/zodJitless.ts') ||
-            norm.includes('/static/shared/realtimeClient.ts') ||
-            norm.includes('/static/shared/verifyClient.ts') ||
-            norm.includes('/static/shared/certVerifyCore.ts') ||
-            norm.includes('/static/shared/ChassisCutaway.tsx') ||
-            norm.includes('/static/shared/ExplainPopover.tsx') ||
-            norm.includes('/static/shared/glyphs.tsx') ||
-            norm.includes('/static/shared/palette.ts') ||
-            norm.includes('/src/core/') ||
-            (norm.includes('/src/contracts/') && !norm.includes('/src/contracts/mcp.ts')) ||
-            norm.includes('/node_modules/zod/')
-          );
-        },
       },
       {
         name: 'tab-waves',
