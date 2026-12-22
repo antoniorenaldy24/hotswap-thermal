@@ -67,6 +67,11 @@ export interface RackWallProps {
   flyToTarget: { index: number; seq: number } | null;
   /** Increment to trigger clean 1× Fit reset (Fit button, Solve complete, drawer close) */
   fitSeq: number;
+  /** X2 Thermal Twin advisory lens (`I-TWIN-1`: healthy cells stay flat grey, only fouling highlights) */
+  thermalLensActive?: boolean;
+  thermalIntensityBySlot?: Readonly<Record<string, number>> | null;
+  /** X1 Hall Cinema frame playback overrides (`Uint8Array` of slot state codes) */
+  cinemaStateOverrides?: Uint8Array | null;
   onSelectCell: (index: number, multiToggle: boolean) => void;
   onLassoSelect: (indices: number[]) => void;
   onStageWidthChange?: (widthPx: number) => void;
@@ -95,6 +100,9 @@ export function RackWall({
   pulses,
   flyToTarget,
   fitSeq,
+  thermalLensActive = false,
+  thermalIntensityBySlot = null,
+  cinemaStateOverrides = null,
   onSelectCell,
   onLassoSelect,
   onStageWidthChange,
@@ -350,6 +358,9 @@ export function RackWall({
           hoveredDomainId,
           filterMask,
           driftOverlay: filters.driftOverlay,
+          thermalLensActive,
+          thermalIntensityBySlot,
+          cinemaStateOverrides,
           verifiedIndices,
           tilted: tilted && !reducedMotion,
           reducedMotion,
@@ -386,6 +397,9 @@ export function RackWall({
     hoveredDomainId,
     filterMask,
     filters.driftOverlay,
+    thermalLensActive,
+    thermalIntensityBySlot,
+    cinemaStateOverrides,
     verifiedIndices,
     tilted,
     reducedMotion,

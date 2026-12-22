@@ -62,6 +62,30 @@ function AppRouter() {
           if (!cancelled) {
             setSurface(() => () => <Comp />);
           }
+        } else if (initialEnv.moduleKey === 'hotswap-proof-card') {
+          const mod = await import('./surfaces/ConfluenceProofCard');
+          const Comp = mod.default;
+          if (!cancelled) {
+            setSurface(() => (p: SurfaceBagProps) => <Comp extension={p.extension} />);
+          }
+        } else if (initialEnv.moduleKey === 'hotswap-postmortem-act') {
+          const mod = await import('./surfaces/ConfluencePostmortemAction');
+          const Comp = mod.default;
+          if (!cancelled) {
+            setSurface(() => () => <Comp />);
+          }
+        } else if (initialEnv.moduleKey === 'hotswap-noc-widget') {
+          const mod = await import('./surfaces/NocWidget');
+          const Comp = mod.default;
+          if (!cancelled) {
+            setSurface(() => () => <Comp />);
+          }
+        } else if (initialEnv.moduleKey === 'hotswap-dispatch-board') {
+          const mod = await import('./surfaces/DispatchBoardPage');
+          const Comp = mod.default;
+          if (!cancelled) {
+            setSurface(() => () => <Comp />);
+          }
         } else {
           const mod = await import('./surfaces/GlobalPage');
           const Comp = mod.default;

@@ -1149,6 +1149,61 @@
   margin-block: var(--hs-s-1);
 }
 
+/* Batch E4 · Hall Cinema bar & Certified Pareto Frontier SVG (Carbon Sheet compliant: zero shadows/gradients/uppercase) */
+.hs-cinema-bar {
+  padding: var(--hs-s-2) var(--hs-s-4);
+  background: var(--hs-surface);
+  border-block-end: 1px solid var(--hs-rule);
+}
+
+.hs-cinema-slider {
+  inline-size: 180px;
+  accent-color: var(--hs-ink-1);
+}
+
+.hs-story-strip {
+  padding-block-start: var(--hs-s-2);
+}
+
+.hs-pareto-svg {
+  inline-size: 100%;
+  max-inline-size: 320px;
+  block-size: auto;
+  display: block;
+}
+
+.hs-pareto-svg-lg {
+  inline-size: 100%;
+  max-inline-size: 520px;
+  block-size: auto;
+  display: block;
+}
+
+.hs-pareto-axis {
+  stroke: var(--hs-edge);
+  stroke-width: 1;
+}
+
+/* Certified cyan strictly inside UI-D4 `.hs-cert-*` selector allowlist */
+.hs-cert-pareto-line {
+  stroke: var(--hs-optimal);
+  stroke-width: 1.75;
+}
+
+.hs-cert-pareto-dot {
+  fill: var(--hs-surface);
+  stroke: var(--hs-optimal);
+  stroke-width: 1.5;
+  cursor: pointer;
+}
+
+.hs-cert-pareto-dot-active {
+  fill: var(--hs-optimal);
+  stroke: var(--hs-ink-1);
+  stroke-width: 1.5;
+  cursor: pointer;
+}
+
 /* Responsive Breakpoints (UI-D2: single-row masthead always; tabs collapse <900px; Captain+MCP stack <1100px) */
 @media (max-width: 1099px) {
   .hs-captain-shell {

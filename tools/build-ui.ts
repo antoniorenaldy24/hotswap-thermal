@@ -58,13 +58,39 @@ function buildRackWallCodeSplitting() {
         test: (id: string) => id.replace(/\\/g, '/').includes('/surfaces/AdminPage'),
       },
       {
+        name: 'lazy-proof-card',
+        priority: 30,
+        test: (id: string) => {
+          const norm = id.replace(/\\/g, '/');
+          return (
+            norm.includes('/surfaces/ConfluenceProofCard') ||
+            norm.includes('/surfaces/ConfluencePostmortemAction')
+          );
+        },
+      },
+      {
+        name: 'lazy-noc-widget',
+        priority: 30,
+        test: (id: string) => id.replace(/\\/g, '/').includes('/surfaces/NocWidget'),
+      },
+      {
+        name: 'lazy-dispatch-board',
+        priority: 30,
+        test: (id: string) => id.replace(/\\/g, '/').includes('/surfaces/DispatchBoardPage'),
+      },
+      {
+        name: 'lazy-cinema',
+        priority: 29,
+        test: (id: string) => id.replace(/\\/g, '/').includes('/command/HallCinemaBar'),
+      },
+      {
         name: 'global-page',
         priority: 28,
         test: (id: string) => {
           const norm = id.replace(/\\/g, '/');
           return (
             norm.includes('/surfaces/GlobalPage') ||
-            norm.includes('/command/') ||
+            (norm.includes('/command/') && !norm.includes('/command/HallCinemaBar')) ||
             norm.includes('/static/shared/zodJitless.ts') ||
             norm.includes('/static/shared/realtimeClient.ts') ||
             norm.includes('/static/shared/verifyClient.ts') ||
@@ -109,6 +135,11 @@ function buildRackWallCodeSplitting() {
           const norm = id.replace(/\\/g, '/');
           return norm.includes('/tabs/McpCaptainTab') || norm.includes('/src/contracts/mcp.ts');
         },
+      },
+      {
+        name: 'tab-frontier',
+        priority: 20,
+        test: (id: string) => id.replace(/\\/g, '/').includes('/tabs/FrontierLabTab'),
       },
     ],
   };

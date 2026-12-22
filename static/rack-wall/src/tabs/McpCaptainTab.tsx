@@ -40,7 +40,12 @@ import {
   WhereIsSerialInputSchema,
   type McpToolName,
 } from '../../../../src/contracts/mcp';
-import type { CaptainAskResponse, TabShellProps } from '../../../shared/apiTypes';
+import type {
+  AgentAtcReceiptRow,
+  CaptainAskResponse,
+  DispatchApprovalRow,
+  TabShellProps,
+} from '../../../shared/apiTypes';
 import { createClientRequestId, invokeResolver } from '../../../shared/bridge';
 import { CopyButton, JsonExportDialog } from '../../../shared/FallbackModals';
 
@@ -143,7 +148,8 @@ const CAPTAIN_STARTERS: ReadonlyArray<string> = [
 ];
 
 const MCP_SETUP_SNIPPET = `# Connect any MCP client (Claude Code, Cursor, Gemini CLI, VS Code) to HOTSWAP-THERMAL
-# All 9 tools execute strictly asUser() with Jira Stage-A & Stage-B project permissions.
+# All 17 proof-carrying tools execute strictly asUser() with Jira Stage-A & Stage-B project permissions.
+# Every call emits an Ed25519 non-repudiable receipt to agent_call_ledger & physical dispatches enforce Two-Person Rule.
 
 1. Open Atlassian Developer Console / Forge Site MCP Settings for your installed HOTSWAP-THERMAL app.
 2. Register the Remote MCP Server endpoint (mcp.atlassian.com/forge/<your-app-id>) in your MCP client config:
@@ -156,7 +162,7 @@ const MCP_SETUP_SNIPPET = `# Connect any MCP client (Claude Code, Cursor, Gemini
     }
   }
 }
-3. Authenticate with your Jira user account; invoke any of the 9 tools (e.g., where-is-serial, plan-wave, netbox-changeset).`;
+3. Authenticate with your Jira user account; invoke any of the 17 tools (e.g., where-is-serial, plan-wave, explain-plan, pareto-frontier, prove-serial, request-dispatch, verify-receipt).`;
 
 interface McpEnvelopeResult {
   ok: boolean;
@@ -332,6 +338,10 @@ export default function McpCaptainTab({
   const [consoleError, setConsoleError] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [atcReceipts, setAtcReceipts] = useState<AgentAtcReceiptRow[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<DispatchApprovalRow[]>([]);
+  const [atcBusy, setAtcBusy] = useState(false);
+  const [atcNotice, setAtcNotice] = useState<string | null>(null);
 
   // In-App Cage Captain state
   const [question, setQuestion] = useState('');
@@ -343,6 +353,55 @@ export default function McpCaptainTab({
   const [confirmResult, setConfirmResult] = useState<McpEnvelopeResult | null>(null);
 
   const setupDialogRef = useRef<HTMLDialogElement>(null);
+
+  const loadAtcAndApprovals = async () => {
+    setAtcBusy(true);
+    try {
+      const [feed, appr] = await Promise.all([
+        invokeResolver<{ ok: boolean; receipts: AgentAtcReceiptRow[] }>('getAgentAtcFeed', { limit: 25 }).catch(() => null),
+        invokeResolver<{ ok: boolean; approvals: DispatchApprovalRow[] }>('listDispatchApprovals', {
+          status: 'PENDING',
+          limit: 20,
+        }).catch(() => null),
+      ]);
+      if (feed?.receipts) setAtcReceipts(feed.receipts);
+      if (appr?.approvals) setPendingApprovals(appr.approvals);
+    } finally {
+      setAtcBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadAtcAndApprovals();
+  }, []);
+
+  const onDecideApproval = async (approvalId: string, decision: 'APPROVE' | 'REJECT') => {
+    setAtcBusy(true);
+    setAtcNotice(null);
+    try {
+      if (decision === 'APPROVE') {
+        const res = await invokeResolver<{ ok: boolean; jiraIssueKey?: string | null; status?: string }>(
+          'approveDispatchHold',
+          { approvalId, reason: 'Human NOC verified certified wave plan (Two-Person Rule)' },
+        );
+        setAtcNotice(
+          `Approved hold ${approvalId.slice(0, 10)} → ${res.jiraIssueKey ? `reserved wave ${res.jiraIssueKey}` : res.status ?? 'RESERVED'}.`,
+        );
+      } else {
+        await invokeResolver('rejectDispatchHold', {
+          approvalId,
+          reason: 'Rejected by NOC operator during Two-Person Rule review.',
+        });
+        setAtcNotice(`Rejected dispatch hold ${approvalId.slice(0, 10)}; spares unlocked.`);
+      }
+      await loadAtcAndApprovals();
+      onRefreshFleet?.();
+    } catch (err) {
+      setAtcNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAtcBusy(false);
+    }
+  };
 
   useEffect(() => {
     const dlg = setupDialogRef.current;
@@ -807,6 +866,127 @@ export default function McpCaptainTab({
         </div>
       </div>
 
+      {/* X8 · Live Agent Air-Traffic Control (ATC) & Two-Person Rule Approval Queue */}
+      <div class="hs-grid-2 hs-rule-top hs-mt-4" data-testid="agent-atc-grid">
+        <div class="hs-section hs-col" data-testid="dispatch-approvals-panel">
+          <div class="hs-row-between">
+            <h3 class="hs-section-title">Two-Person Rule dispatch holds ({pendingApprovals.length})</h3>
+            <button
+              type="button"
+              class="hs-btn hs-btn-sm"
+              disabled={atcBusy}
+              onClick={() => void loadAtcAndApprovals()}
+              data-testid="btn-refresh-atc"
+            >
+              {atcBusy ? 'Syncing…' : 'Refresh'}
+            </button>
+          </div>
+          <span class="hs-note">
+            Physical dispatch requests from MCP or Rovo enter a timed soft HOLD and require a distinct human operator to
+            approve before reserving spares (I-MCP-1).
+          </span>
+          {atcNotice && (
+            <div class="hs-label hs-text-ok" role="status" data-testid="atc-decision-notice">
+              {atcNotice}
+            </div>
+          )}
+          {pendingApprovals.length === 0 ? (
+            <span class="hs-note">No pending agent dispatch holds.</span>
+          ) : (
+            <div class="hs-col-tight">
+              {pendingApprovals.map((ap) => (
+                <div key={ap.approval_id} class="hs-rule-top hs-col-tight" data-testid={`approval-row-${ap.approval_id}`}>
+                  <div class="hs-row-between">
+                    <span class="hs-id">
+                      {ap.approval_id.slice(0, 12)} · wave {ap.wave_id.slice(0, 10)}
+                    </span>
+                    <span class="hs-chip hs-chip-warn">{ap.request_source} HOLD</span>
+                  </div>
+                  <span class="hs-note">
+                    Requested by <span class="hs-id">{ap.requested_by.slice(0, 18)}</span>
+                    {ap.slot_path ? ` · slot ${ap.slot_path}` : ''}
+                  </span>
+                  <div class="hs-row">
+                    <button
+                      type="button"
+                      class="hs-btn hs-btn-sm hs-btn-primary"
+                      disabled={atcBusy || !canEdit}
+                      onClick={() => void onDecideApproval(ap.approval_id, 'APPROVE')}
+                      data-testid={`btn-approve-hold-${ap.approval_id}`}
+                    >
+                      Approve &amp; reserve
+                    </button>
+                    <button
+                      type="button"
+                      class="hs-btn hs-btn-sm hs-btn-danger"
+                      disabled={atcBusy || !canEdit}
+                      onClick={() => void onDecideApproval(ap.approval_id, 'REJECT')}
+                      data-testid={`btn-reject-hold-${ap.approval_id}`}
+                    >
+                      Reject hold
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div class="hs-section hs-col" data-testid="agent-atc-feed-panel">
+          <div class="hs-row-between">
+            <h3 class="hs-section-title">Agent Air-Traffic Control (ATC) receipts ({atcReceipts.length})</h3>
+            <span class="hs-chip">Channel: hotswap.v1.agents</span>
+          </div>
+          <span class="hs-note">
+            Every MCP, Rovo, Automation, and Console call is logged with Stage-B RBAC verdicts and Ed25519
+            non-repudiable receipts.
+          </span>
+          {atcReceipts.length === 0 ? (
+            <span class="hs-note">No agent receipts recorded yet. Execute any tool above to emit a signed receipt.</span>
+          ) : (
+            <div class="hs-scroll-x hs-scroll-y-md">
+              <table class="hs-table hs-table-dense">
+                <thead>
+                  <tr>
+                    <th scope="col">Tool · Source</th>
+                    <th scope="col">Verdict</th>
+                    <th scope="col">Receipt sig</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {atcReceipts.map((r) => (
+                    <tr key={r.receipt_id}>
+                      <td>
+                        <div class="hs-col-tight">
+                          <span class="hs-id">{r.tool}</span>
+                          <span class="hs-note">{r.source}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <span
+                          class={`hs-chip ${
+                            r.verdict === 'ALLOWED'
+                              ? 'hs-chip-ok'
+                              : r.verdict === 'HOLD_CREATED'
+                                ? 'hs-chip-warn'
+                                : 'hs-chip-fault'
+                          }`}
+                        >
+                          {r.verdict}
+                        </span>
+                      </td>
+                      <td class="hs-id">
+                        {r.sig_b64 ? `Ed25519 ✓ (${r.sig_key_id ?? 'key'})` : 'Unsigned'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Copy MCP Client Setup Dialog */}
       {setupOpen && (
         <dialog
@@ -820,7 +1000,7 @@ export default function McpCaptainTab({
         >
           <div class="hs-dialog-head">
             <h2 id="hs-mcp-setup-title" class="hs-section-title">
-              Atlassian MCP client setup (9 tools · asUser)
+              Atlassian MCP client setup (17 proof-carrying tools · asUser)
             </h2>
             <div class="hs-row">
               <CopyButton value={MCP_SETUP_SNIPPET} label="Copy setup" compact />

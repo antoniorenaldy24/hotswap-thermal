@@ -12,7 +12,11 @@
  */
 import { useState } from 'preact/hooks';
 import { cost60ToDisplayCents, formatCents, GREEDY_BASELINE_LABEL } from '../../../../src/core/explain';
-import type { SolvePlanResponse } from '../../../shared/apiTypes';
+import type {
+  CounterfactualOracleResponse,
+  ParetoFrontierResponse,
+  SolvePlanResponse,
+} from '../../../shared/apiTypes';
 import { createClientRequestId, invokeResolver } from '../../../shared/bridge';
 import { StateGlyphSvg } from '../../../shared/glyphs';
 
@@ -37,6 +41,38 @@ export function SolvePlanDrawer({
 }: SolvePlanDrawerProps) {
   const [committing, setCommitting] = useState(false);
   const [commitMsg, setCommitMsg] = useState<string | null>(null);
+  const [pareto, setPareto] = useState<ParetoFrontierResponse | null>(null);
+  const [oracle, setOracle] = useState<CounterfactualOracleResponse | null>(null);
+  const [selectedCornerIdx, setSelectedCornerIdx] = useState<number>(0);
+  const [frontierBusy, setFrontierBusy] = useState(false);
+  const [frontierErr, setFrontierErr] = useState<string | null>(null);
+
+  const onComputeFrontierAndOracle = async () => {
+    setFrontierBusy(true);
+    setFrontierErr(null);
+    try {
+      const [pRes, oRes] = await Promise.all([
+        invokeResolver<ParetoFrontierResponse>('computeParetoFrontier', {
+          spareCapMode: plan.mode ?? 'HARD_STALL',
+          maxPoints: 10,
+        }),
+        invokeResolver<CounterfactualOracleResponse>('runCounterfactualOracle', {
+          ...(plan.waveId ? { waveId: plan.waveId } : {}),
+          spareCapMode: plan.mode ?? 'HARD_STALL',
+          trials: 500,
+          horizonDays: 30,
+        }),
+      ]);
+      setPareto(pRes);
+      setOracle(oRes);
+      const defIdx = Math.max(0, (pRes.points ?? []).findIndex((pt) => pt.isDefaultOperatingPoint));
+      setSelectedCornerIdx(defIdx);
+    } catch (err) {
+      setFrontierErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFrontierBusy(false);
+    }
+  };
 
   const assignments = plan.assignments ?? [];
   const greedyAssignments = plan.greedyAssignments ?? [];
@@ -151,6 +187,80 @@ export function SolvePlanDrawer({
           <div class="hs-note hs-rule-top" data-testid="greedy-baseline-note">
             {GREEDY_BASELINE_LABEL}
           </div>
+        </div>
+
+        {/* X5 · Certified Pareto Frontier & 30-Day Counterfactual Oracle */}
+        <div class="hs-drawer-section" data-testid="drawer-pareto-section">
+          <div class="hs-row-between">
+            <h3 class="hs-section-title">Pareto frontier &amp; 30d oracle</h3>
+            <button
+              type="button"
+              class="hs-btn hs-btn-sm"
+              disabled={frontierBusy}
+              onClick={() => void onComputeFrontierAndOracle()}
+              data-testid="btn-compute-pareto-drawer"
+            >
+              {frontierBusy ? 'Computing…' : pareto ? 'Recompute' : 'Analyze trade-off'}
+            </button>
+          </div>
+          {frontierErr && <div class="hs-note hs-text-fault">{frontierErr}</div>}
+          {oracle && (
+            <div class="hs-col-tight hs-mt-1" data-testid="drawer-counterfactual-readout">
+              <div class="hs-row-between">
+                <span class="hs-label hs-text-ok">
+                  Expected 30d benefit: {formatCents(Math.max(0, oracle.expectedNetSavingsCents))}
+                </span>
+                <span class="hs-chip">Estimate · 95% CI</span>
+              </div>
+              <span class="hs-note">
+                Stockout risk: {oracle.greedy.stockoutProbabilityPct.toFixed(1)}% (greedy) →{' '}
+                {oracle.optimal.stockoutProbabilityPct.toFixed(1)}% (certified) · {oracle.trials} CRN trials.
+              </span>
+            </div>
+          )}
+          {pareto && pareto.points.length > 0 && (() => {
+            const pts = pareto.points;
+            const maxCash = Math.max(1, ...pts.map((p) => p.cashCents));
+            const maxScar = Math.max(1, ...pts.map((p) => p.scarcityCents));
+            const coords = pts.map((p) => ({
+              p,
+              x: 22 + (p.cashCents / maxCash) * 236,
+              y: 88 - (p.scarcityCents / maxScar) * 72,
+            }));
+            const poly = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+            const activePt = pts[Math.min(selectedCornerIdx, pts.length - 1)]!;
+            return (
+              <div class="hs-col-tight hs-mt-2" data-testid="drawer-pareto-chart">
+                <svg
+                  viewBox="0 0 280 106"
+                  class="hs-pareto-svg"
+                  role="img"
+                  aria-label="Certified cash versus scarcity risk Pareto frontier"
+                >
+                  <line x1="22" y1="88" x2="262" y2="88" class="hs-pareto-axis" />
+                  <line x1="22" y1="12" x2="22" y2="88" class="hs-pareto-axis" />
+                  <polyline points={poly} fill="none" class="hs-cert-pareto-line" />
+                  {coords.map((c, idx) => (
+                    <circle
+                      key={c.p.index}
+                      cx={c.x}
+                      cy={c.y}
+                      r={idx === selectedCornerIdx ? 4.5 : 3}
+                      class={idx === selectedCornerIdx ? 'hs-cert-pareto-dot-active' : 'hs-cert-pareto-dot'}
+                      onClick={() => setSelectedCornerIdx(idx)}
+                    />
+                  ))}
+                </svg>
+                <div class="hs-note">
+                  Corner #{activePt.index + 1}/{pts.length}: Cash {formatCents(activePt.cashCents)} · Risk{' '}
+                  {formatCents(activePt.scarcityCents)} ·{' '}
+                  <span class="hs-cert-accent">
+                    {activePt.verified ? `certified (${activePt.maxViolation} viol)` : 'unverified'}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Two-line non-clipping Assignment Table (fits cleanly in 320px drawer — P1-5) */}

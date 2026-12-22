@@ -402,6 +402,344 @@ export interface TabShellProps {
   rtMode?: 'CONNECTING' | 'LIVE' | 'POLLING';
   onNavigateToSlot?: (slotPath: string) => void;
   onActivateDriftOverlay?: () => void;
+  onActivateThermalLens?: () => void;
   onLogCommitted?: (slotPaths: string[], ignoredCount: number) => void;
   onRefreshFleet?: () => void;
+}
+
+// --- Batch E2 / E3 Frontier Resolver Types (`X1`–`X9`, `ARM-9`) ---
+
+export interface HallTimelineResponse {
+  ok: boolean;
+  v: 1;
+  hall: string;
+  baseTsMs: number;
+  totalSlots: number;
+  slotIndex: string[];
+  initialStates: number[];
+  columns: {
+    dtMs: number[];
+    slotIdx: number[];
+    stateCode: number[];
+    kind: string[];
+    cageId: string[];
+    seq: number[];
+    intentId: Array<string | null>;
+    waveId: Array<string | null>;
+    serial: Array<string | null>;
+    sourceCageId: Array<string | null>;
+  };
+  eventCount: number;
+  nextCursor: string | null;
+  hasMore: boolean;
+  cageHeads: Array<{
+    cageId: string;
+    seq: number;
+    headHash: string;
+    signedRootB64: string | null;
+    sigKeyId: string | null;
+  }>;
+}
+
+export interface ThermalAnomalyRow {
+  slotPath: string;
+  coolingClass: CoolingClass;
+  status: 'UNKNOWN' | 'HEALTHY' | 'DRIFT_WARN' | 'FOULING_ALARM';
+  advisoryOnly: true;
+  identifiable: boolean;
+  reason: string;
+  sampleCount: number;
+  nominalRthKW: number;
+  estimatedRthKW: number | null;
+  driftPct: number | null;
+  zScore: number | null;
+  latestTempC: number | null;
+  latestPowerW: number | null;
+  predictedTdpTempC: number | null;
+  headroomAtTdpC: number | null;
+  anomalyIntensity: number;
+  hazardMultiplier: number;
+}
+
+export interface ThermalTwinResponse {
+  ok: boolean;
+  advisoryOnly: true;
+  hall: string;
+  dataSource: 'LIVE_ROLLUP' | 'SEED_MODEL' | 'UNKNOWN';
+  totalSlots: number;
+  unknownCount: number;
+  healthyCount: number;
+  driftWarnCount: number;
+  foulingAlarmCount: number;
+  cduLoopSummary: {
+    totalPowerKw: number;
+    supplyTempC: number;
+    returnTempC: number;
+    deltaTC: number;
+    flowLpm: number;
+  };
+  anomalies: ThermalAnomalyRow[];
+  lensIntensityBySlot: Record<string, number>;
+}
+
+export interface CduWhatIfResponse {
+  ok: boolean;
+  advisoryOnly: true;
+  elapsedMs: number;
+  simulation: {
+    targetRows: string[];
+    residualFlowFraction: number;
+    horizonSec: number;
+    affectedSlotCount: number;
+    throttlingSlotCount: number;
+    earliestThrottleSec: number | null;
+    impactAtRiskCentsHr: number;
+    impactHeadline: string;
+    throttlingSlotPaths: string[];
+  };
+}
+
+export interface ParetoCornerPoint {
+  index: number;
+  alpha: number;
+  beta: number;
+  cash60: number;
+  scarcity60: number;
+  totalObj60: number;
+  cashCents: number;
+  scarcityCents: number;
+  certSha256: string;
+  verified: boolean;
+  maxViolation: number;
+  residualArcsChecked: number;
+  isDefaultOperatingPoint?: boolean;
+}
+
+export interface ParetoFrontierResponse {
+  ok: boolean;
+  pointCount: number;
+  segmentCount: number;
+  solverMs?: number;
+  points: ParetoCornerPoint[];
+  allVerified?: boolean;
+  proof?: Record<string, unknown>;
+}
+
+export interface CounterfactualOracleResponse {
+  ok: boolean;
+  isEstimate: true;
+  estimateDisclaimer?: string;
+  horizonDays: number;
+  trials: number;
+  seed: number;
+  optimal: {
+    meanDowntimeCents: number;
+    p95DowntimeCents: number;
+    stockoutProbabilityPct: number;
+  };
+  greedy: {
+    meanDowntimeCents: number;
+    p95DowntimeCents: number;
+    stockoutProbabilityPct: number;
+  };
+  expectedNetSavingsCents: number;
+  ci95SavingsLoCents: number;
+  ci95SavingsHiCents: number;
+  stockoutRiskReductionPctPts: number;
+  headline: string;
+}
+
+export interface PrePositioningResponse {
+  ok: boolean;
+  forecastDisclaimer: string;
+  thermalHazardBoostedCages: string[];
+  verification: {
+    verified: boolean;
+    kind: 'PREPOSITION';
+    maxViolation: number;
+    residualArcsChecked: number;
+    certSha256: string;
+  };
+  plan: {
+    totalUnitsMoved: number;
+    totalTransferCostCents: number;
+    expectedShortageAvoidedCents: number;
+    netExpectedBenefitCents: number;
+    actions: Array<{
+      fromCageId: string;
+      toCageId: string;
+      sku: string;
+      count: number;
+      serials: string[];
+      transferCostCents: number;
+    }>;
+  };
+}
+
+export interface TamperAttackRow {
+  id: number;
+  code: string;
+  name: string;
+  detector: string;
+  detected: boolean;
+  detail: string;
+}
+
+export interface TamperMutationMatrixResponse {
+  ok: boolean;
+  totalAttacks: 10;
+  detectedCount: number;
+  detectionRatePct: number;
+  matrixDigestSha256: string;
+  rows: TamperAttackRow[];
+}
+
+export interface AgentAtcReceiptRow {
+  receipt_id: string;
+  request_id: string;
+  tool: string;
+  source: string;
+  actor_aaid: string;
+  verdict: string;
+  input_digest: string;
+  output_digest: string | null;
+  error_code: string | null;
+  denied_cages_json: string | null;
+  sig_key_id: string | null;
+  sig_b64: string | null;
+  created_at: number;
+}
+
+export interface DispatchApprovalRow {
+  approval_id: string;
+  wave_id: string;
+  slot_path: string | null;
+  plan_digest: string;
+  requested_by: string;
+  request_source: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+  approved_by: string | null;
+  decision_reason: string | null;
+  jira_issue_key: string | null;
+  expires_at: number;
+  created_at: number;
+  decided_at: number;
+}
+
+export interface LiveProofCardResponse {
+  ok: boolean;
+  card: {
+    kind: 'WAVE_CERTIFICATE' | 'SERIAL_MERKLE_DISCLOSURE';
+    fetchedAtMs: number;
+    liveVerified: boolean;
+    supersededByWaveId: string | null;
+    supersededWarning: string | null;
+    waveCard?: {
+      waveId: string;
+      status: string;
+      jiraIssueKey: string | null;
+      certSha256: string;
+      planDigest: string;
+      maxViolation: number;
+      residualArcsChecked: number;
+      optimalSavingsDisplay: string;
+      certificate: Record<string, unknown>;
+    };
+    serialCard?: {
+      serial: string;
+      cageId: string;
+      disclosureMode: string;
+      anchorKind: string;
+      anchorSignatureStatus: string;
+      merkleRoot: string;
+      disclosedLegCount: number;
+      omittedOtherSerialLegs: number;
+      totalCageLegsInRange: number;
+      allProofsVerified: boolean;
+      lemonEscalationHash: string | null;
+      keyHistory: Array<{
+        keyId: string;
+        status: string;
+        createdAt: number;
+        retiredAt: number;
+        publicKeySpkiB64Url: string;
+      }>;
+    };
+  };
+}
+
+export interface PublishDossierResponse {
+  ok: boolean;
+  mode: 'PUBLISHED_CONFLUENCE' | 'DRY_PREVIEW_ONLY';
+  pageId: string | null;
+  webUiUrl: string | null;
+  title: string;
+  narrationSource: 'LLM' | 'TEMPLATE_FALLBACK';
+  groundingFallbackReason?: string;
+  proofDigestSha256: string;
+  storageXhtml: string;
+  markdown: string;
+}
+
+export interface IndustryLensProfile {
+  id: 'AI_GPU_CLUSTER' | 'MEDICAL_MRI_CRYO' | 'TELECOM_5G_BASEBAND' | 'OFFSHORE_WIND_CONVERTER';
+  name: string;
+  tagline: string;
+  unitNoun: string;
+  unitNounPlural: string;
+  depotNoun: string;
+  bayNoun: string;
+  skuExamples: string[];
+  typicalUnitCostUsd: number;
+  downtimeRateUsdPerHr: number;
+  expediteFreightUsd: number;
+  leadTimeDays: number;
+  complianceStandard: string;
+  custodyImperative: string;
+  badBayEquivalent: string;
+}
+
+export interface IndustryLensesResponse {
+  ok: boolean;
+  lenses: IndustryLensProfile[];
+  projection: {
+    lens: IndustryLensProfile;
+    fleetUnits: number;
+    monthlyFaultRatePct: number;
+    projectedMonthlyFaults: number;
+    baselineAnnualDowntimeUsd: number;
+    optimizedAnnualSavingsUsd: number;
+    avoidedBadBayDestructionUsd: number;
+    totalAnnualValueUsd: number;
+    assumptionsNote: string;
+  };
+}
+
+export interface AutomationRuleBlueprint {
+  id: string;
+  name: string;
+  trigger: string;
+  summary: string;
+  actionsUsed: string[];
+  guardNote: string;
+  jsonTemplate: Record<string, unknown>;
+}
+
+export interface AssetsImportResponse {
+  ok: boolean;
+  assetsAvailable: boolean;
+  workspaceId: string | null;
+  objectsScanned: number;
+  slotsImported: number;
+  cagesEnsured: number;
+  skippedInvalid: number;
+  note: string;
+}
+
+export interface DetectiveHealthResponse {
+  ok: boolean;
+  lastSuccessAt: number | null;
+  ageMs: number | null;
+  stale: boolean;
+  alarmMessage: string | null;
 }

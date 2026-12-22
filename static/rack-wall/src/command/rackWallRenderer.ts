@@ -37,6 +37,11 @@ export interface RackWallRenderState {
   hoveredDomainId?: string;
   filterMask: Uint8Array;
   driftOverlay: boolean;
+  /** X2 Thermal Twin advisory lens (`I-TWIN-1`: healthy slots stay flat grey; only anomalies render). */
+  thermalLensActive?: boolean;
+  thermalIntensityBySlot?: Readonly<Record<string, number>> | null;
+  /** X1 Hall Cinema frame playback state codes (`Uint8Array(slotCount)` overriding live slotState). */
+  cinemaStateOverrides?: Uint8Array | null;
   verifiedIndices: ReadonlySet<number>;
   tilted: boolean;
   reducedMotion: boolean;
@@ -208,6 +213,25 @@ export function drawDynamicRackWallFrame(
 
     const isBayBlocked = c.bayState === 'QUARANTINED' || c.bayState === 'INSPECTION';
     const isVerified = state.verifiedIndices.has(i);
+    const cinemaCode = state.cinemaStateOverrides && i < state.cinemaStateOverrides.length
+      ? state.cinemaStateOverrides[i]!
+      : null;
+    const effectiveSlotState =
+      cinemaCode === 0
+        ? 'HEALTHY'
+        : cinemaCode === 1
+          ? 'WARN'
+          : cinemaCode === 2
+            ? 'FAULTED'
+            : cinemaCode === 3
+              ? 'SWAP_IN_PROGRESS'
+              : cinemaCode === 4
+                ? 'EMPTY'
+                : c.slotState;
+    const thermalIntensity =
+      state.thermalLensActive && state.thermalIntensityBySlot
+        ? (state.thermalIntensityBySlot[c.slotPath] ?? 0)
+        : 0;
 
     let fill: string | CanvasPattern = pal.healthy;
     let stroke: string | null = null;
@@ -216,7 +240,20 @@ export function drawDynamicRackWallFrame(
     let isDashedSwap = false;
 
     const driftStyle = state.driftOverlay && c.driftVerdict ? resolveDriftStyle(c.driftVerdict, pal) : null;
-    if (driftStyle) {
+    if (state.thermalLensActive) {
+      // X2 I-TWIN-1: Healthy slots remain flat quiet grey; ONLY thermal fouling anomalies highlight!
+      if (thermalIntensity >= 0.65) {
+        fill = pal.fault;
+        stroke = pal.ink1;
+        glyph = 'FAULT_X';
+        glyphColor = pal.ground;
+      } else if (thermalIntensity > 0) {
+        fill = pal.warn;
+        stroke = pal.warn;
+        glyph = 'WARN_BANG';
+        glyphColor = pal.ground;
+      }
+    } else if (driftStyle) {
       fill = driftStyle.fill;
       glyph = driftStyle.glyph;
       glyphColor = pal.ground;
@@ -229,21 +266,21 @@ export function drawDynamicRackWallFrame(
       fill = pal.verified;
       glyph = 'VERIFIED_CHECK';
       glyphColor = pal.ground;
-    } else if (c.slotState === 'FAULTED') {
+    } else if (effectiveSlotState === 'FAULTED') {
       fill = pal.fault;
       glyph = 'FAULT_X';
       glyphColor = pal.ground;
-    } else if (c.slotState === 'WARN') {
+    } else if (effectiveSlotState === 'WARN') {
       fill = pal.warn;
       glyph = 'WARN_BANG';
       glyphColor = pal.ground;
-    } else if (c.slotState === 'SWAP_IN_PROGRESS') {
+    } else if (effectiveSlotState === 'SWAP_IN_PROGRESS') {
       fill = pal.raise;
       stroke = pal.swap;
       glyph = 'SWAP_ARROWS';
       glyphColor = pal.swap;
       isDashedSwap = true;
-    } else if (c.slotState === 'EMPTY') {
+    } else if (effectiveSlotState === 'EMPTY') {
       fill = pal.ground;
       stroke = pal.emptyStroke;
     }

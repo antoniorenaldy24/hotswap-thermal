@@ -19,6 +19,11 @@ import {
 } from '../../../shared/bridge';
 import { setCssVars } from '../../../shared/domStyle';
 import { CopyButton } from '../../../shared/FallbackModals';
+import type {
+  AssetsImportResponse,
+  AutomationRuleBlueprint,
+  DetectiveHealthResponse,
+} from '../../../shared/apiTypes';
 
 interface AdminCageRow {
   cage_id: string;
@@ -205,6 +210,9 @@ export default function AdminPage() {
   const [seedProfile, setSeedProfile] = useState<'S' | 'L'>('S');
   const [activeJob, setActiveJob] = useState<JobProgress | null>(null);
   const [cleanupReport, setCleanupReport] = useState<string | null>(null);
+  const [detectiveHealth, setDetectiveHealth] = useState<DetectiveHealthResponse | null>(null);
+  const [automationRules, setAutomationRules] = useState<AutomationRuleBlueprint[]>([]);
+  const [assetsImportResult, setAssetsImportResult] = useState<AssetsImportResponse | null>(null);
 
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -1595,8 +1603,16 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
                 void (async () => {
                   setBusy(true);
                   try {
-                    await invokeResolver('runDetectiveNow', { fullSweep: false });
-                    setStatusMsg('Integrity sweep completed.');
+                    const qRes = await invokeResolver<{ queued?: boolean; jobId?: string }>('runDetectiveNow', {
+                      fullSweep: false,
+                    });
+                    setStatusMsg(
+                      qRes?.queued && qRes.jobId
+                        ? `Integrity sweep queued asynchronously (job ${qRes.jobId.slice(0, 10)}).`
+                        : 'Integrity sweep completed.',
+                    );
+                    const dh = await invokeResolver<DetectiveHealthResponse>('getDetectiveHealth').catch(() => null);
+                    if (dh) setDetectiveHealth(dh);
                     await loadSetup();
                   } catch (err) {
                     setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -1608,6 +1624,29 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
             >
               Run integrity sweep
             </button>
+            <button
+              type="button"
+              class="hs-btn"
+              disabled={busy}
+              onClick={() =>
+                void invokeResolver<DetectiveHealthResponse>('getDetectiveHealth')
+                  .then((dh) => setDetectiveHealth(dh))
+                  .catch((err) => setErrorMsg(err instanceof Error ? err.message : String(err)))
+              }
+              data-testid="btn-check-detective-health"
+            >
+              Check 26h freshness
+            </button>
+            {detectiveHealth && (
+              <span
+                class={`hs-chip ${detectiveHealth.stale ? 'hs-chip-warn' : 'hs-chip-ok'}`}
+                data-testid="detective-health-chip"
+              >
+                {detectiveHealth.stale
+                  ? detectiveHealth.alarmMessage ?? 'Stale (> 26h)'
+                  : 'Detective fresh (< 26h) ✓'}
+              </span>
+            )}
             {cages[0] && (
               <button
                 type="button"
@@ -1677,6 +1716,72 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
                 ))}
               </tbody>
             </table>
+          )}
+        </div>
+      </details>
+
+      {/* X4a · JIRA AUTOMATION RULE PACK & X4b · INBOUND JIRA ASSETS CMDB IMPORT */}
+      <details class="hs-disclosure hs-rule-top" data-testid="admin-nervous-system">
+        <summary>Jira Automation rule pack &amp; inbound Assets CMDB topology import</summary>
+        <div class="hs-col hs-mt-3">
+          <div class="hs-row-wrap">
+            <button
+              type="button"
+              class="hs-btn"
+              disabled={busy}
+              onClick={() =>
+                void invokeResolver<{ ok: boolean; rules: AutomationRuleBlueprint[] }>('getAutomationRulePack')
+                  .then((res) => setAutomationRules(res.rules ?? []))
+                  .catch((err) => setErrorMsg(err instanceof Error ? err.message : String(err)))
+              }
+              data-testid="btn-load-automation-pack"
+            >
+              Load 3 Jira Automation rules
+            </button>
+            <button
+              type="button"
+              class="hs-btn"
+              disabled={busy}
+              onClick={() =>
+                void (async () => {
+                  setBusy(true);
+                  try {
+                    const res = await invokeResolver<AssetsImportResponse>('importTopologyFromAssets', {});
+                    setAssetsImportResult(res);
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                })()
+              }
+              data-testid="btn-import-assets-topology"
+            >
+              Import topology from Jira Assets (AQL)
+            </button>
+          </div>
+
+          {assetsImportResult && (
+            <div class="hs-note" role="status" data-testid="assets-import-result">
+              {assetsImportResult.note}
+            </div>
+          )}
+
+          {automationRules.length > 0 && (
+            <div class="hs-col-tight" data-testid="automation-rule-pack-list">
+              {automationRules.map((rule) => (
+                <div key={rule.id} class="hs-section hs-col-tight">
+                  <div class="hs-row-between">
+                    <span class="hs-label hs-ink-1">{rule.name}</span>
+                    <CopyButton value={JSON.stringify(rule.jsonTemplate, null, 2)} label="Copy rule JSON" compact />
+                  </div>
+                  <span class="hs-note">
+                    Trigger: {rule.trigger} · Actions: {rule.actionsUsed.join(', ')}
+                  </span>
+                  <span class="hs-note">{rule.guardNote}</span>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </details>

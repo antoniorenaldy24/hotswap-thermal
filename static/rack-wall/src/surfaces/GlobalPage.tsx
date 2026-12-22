@@ -26,6 +26,7 @@ import type {
   SlotDetailResponse,
   SolvePlanResponse,
   TabShellProps,
+  ThermalTwinResponse,
 } from '../../../shared/apiTypes';
 import {
   createClientRequestId,
@@ -61,15 +62,17 @@ import { ShortcutDialog } from '../command/ShortcutDialog';
 import { SlotDrawer } from '../command/SlotDrawer';
 import { SolvePlanDrawer } from '../command/SolvePlanDrawer';
 
-type SheetTabId = 'COMMAND' | 'WAVES' | 'RMA' | 'LOGDRIFT' | 'MCP';
+type SheetTabId = 'COMMAND' | 'WAVES' | 'RMA' | 'LOGDRIFT' | 'MCP' | 'FRONTIER';
 type DrawerMode = 'NONE' | 'SLOT' | 'PLAN' | 'CERT';
+type LanguageMode = 'PLAIN' | 'ENGINEER';
 
 const TABS: ReadonlyArray<{ id: SheetTabId; label: string; sheet: string }> = [
-  { id: 'COMMAND', label: 'Rack wall', sheet: '1/5' },
-  { id: 'WAVES', label: 'Swap waves', sheet: '2/5' },
-  { id: 'RMA', label: 'Lots & RMA', sheet: '3/5' },
-  { id: 'LOGDRIFT', label: 'Logs & drift', sheet: '4/5' },
-  { id: 'MCP', label: 'Captain & MCP', sheet: '5/5' },
+  { id: 'COMMAND', label: 'Rack wall', sheet: '1/6' },
+  { id: 'WAVES', label: 'Swap waves', sheet: '2/6' },
+  { id: 'RMA', label: 'Lots & RMA', sheet: '3/6' },
+  { id: 'LOGDRIFT', label: 'Logs & drift', sheet: '4/6' },
+  { id: 'MCP', label: 'Captain & MCP', sheet: '5/6' },
+  { id: 'FRONTIER', label: 'Frontier lab', sheet: '6/6' },
 ];
 
 const START_STRIP_KEY = 'hotswap.ui.startStripDismissed.v2';
@@ -99,6 +102,20 @@ export interface GlobalPageProps {
 export default function GlobalPage({ history, cspViolations, realtimeTransport }: GlobalPageProps) {
   const [activeTab, setActiveTab] = useState<SheetTabId>('COMMAND');
   const [lazyTabComp, setLazyTabComp] = useState<ComponentType<TabShellProps> | null>(null);
+  const [langMode, setLangMode] = useState<LanguageMode>('PLAIN');
+  const [thermalLensActive, setThermalLensActive] = useState(false);
+  const [thermalIntensityBySlot, setThermalIntensityBySlot] = useState<Record<string, number> | null>(null);
+  const [cinemaOpen, setCinemaOpen] = useState(false);
+  const [cinemaComp, setCinemaComp] = useState<
+    ComponentType<{
+      hall: string;
+      onFrameStatesChange: (states: Uint8Array | null) => void;
+      onStoryAction: (kind: 'WALL_BLAST' | 'THERMAL' | 'SOLVE' | 'ATC' | 'TAMPER') => void;
+      onClose: () => void;
+    }> | null
+  >(null);
+  const [cinemaStates, setCinemaStates] = useState<Uint8Array | null>(null);
+  const [exploringDemo, setExploringDemo] = useState(false);
 
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
   const [hallView, setHallView] = useState<HallViewResponse | null>(null);
@@ -178,6 +195,50 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     setFitSeq((s) => s + 1);
   }, []);
 
+  // Lazy-load X1 Hall Cinema bar only when activated (`UI-D8` zero initial bloat)
+  useEffect(() => {
+    if (!cinemaOpen || cinemaComp) return;
+    let cancelled = false;
+    void import('../command/HallCinemaBar').then((m) => {
+      if (!cancelled) setCinemaComp(() => m.default);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cinemaOpen, cinemaComp]);
+
+  const toggleThermalLens = useCallback(async () => {
+    const next = !thermalLensActive;
+    setThermalLensActive(next);
+    if (next) {
+      try {
+        const res = await invokeResolver<ThermalTwinResponse>('getThermalTwinState', { hall: activeHall });
+        setThermalIntensityBySlot(res.lensIntensityBySlot ?? {});
+      } catch {
+        setThermalIntensityBySlot({});
+      }
+    }
+  }, [thermalLensActive, activeHall]);
+
+  const onExploreDemoHall = async () => {
+    setExploringDemo(true);
+    setLoadError(null);
+    try {
+      const res = await invokeResolver<{ ok: boolean; opsProjectKey: string; jobId: string }>(
+        'exploreDemoHallOneClick',
+        { seed: 20261222, profile: 'S' },
+      );
+      setSetupNavHint(
+        `Seeding 2,048-GPU demo hall on ${res.opsProjectKey} (job ${res.jobId.slice(0, 10)})… polling automatically.`,
+      );
+      window.setTimeout(() => void fetchData('H1'), 4000);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExploringDemo(false);
+    }
+  };
+
   // Update SPA document title on tab switch
   useEffect(() => {
     const tabMeta = TABS.find((t) => t.id === activeTab);
@@ -252,7 +313,9 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
             ? await import('../tabs/RmaLotsTab')
             : activeTab === 'LOGDRIFT'
               ? await import('../tabs/LogDriftTab')
-              : await import('../tabs/McpCaptainTab');
+              : activeTab === 'FRONTIER'
+                ? await import('../tabs/FrontierLabTab')
+                : await import('../tabs/McpCaptainTab');
       if (!cancelled) setLazyTabComp(() => mod.default);
     };
     void loadTab();
@@ -713,6 +776,9 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
           ev.preventDefault();
           setTilted((prev) => !prev);
         }
+      } else if (ev.key === 'h' || ev.key === 'H') {
+        ev.preventDefault();
+        void toggleThermalLens();
       } else if (ev.key === 'c' || ev.key === 'C') {
         if (plan?.waveId && plan.certificate?.certSha256) {
           ev.preventDefault();
@@ -751,6 +817,7 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     searchOpen,
     plan,
     runSolve,
+    toggleThermalLens,
     selectSlotIndex,
     closeDrawer,
   ]);
@@ -981,6 +1048,17 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         </div>
 
         <div class="hs-masthead-right">
+          {/* Plain ↔ Engineer language mode toggle (`X1`, default Plain) */}
+          <button
+            type="button"
+            class="hs-btn hs-btn-quiet hs-btn-sm"
+            onClick={() => setLangMode((m) => (m === 'PLAIN' ? 'ENGINEER' : 'PLAIN'))}
+            aria-label="Toggle Plain or Engineer terminology"
+            data-testid="btn-lang-toggle"
+          >
+            {langMode === 'PLAIN' ? 'Plain' : 'Engineer'}
+          </button>
+
           {/* Search input >= 200px with `/` key cap + quick-jump fault dropdown */}
           <form class="hs-search-form" onSubmit={onSearchSubmit} role="search" aria-label="Rack wall search">
             <label for="hs-global-search" class="hs-sr-only">
@@ -1132,8 +1210,10 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
             {sparePending
               ? 'Updating…'
               : kpi && bootstrap?.spareCapMode === 'CHECKPOINT_RESTART' && kpi.capacityOfflineOneTimeCents > 0
-                ? `+${formatCents(kpi.capacityOfflineOneTimeCents)} restart · capacity offline`
-                : 'capacity offline until healthy'}
+                ? `+${formatCents(kpi.capacityOfflineOneTimeCents)} restart · ${langMode === 'PLAIN' ? 'offline impact' : 'capacity offline'}`
+                : langMode === 'PLAIN'
+                  ? 'offline revenue impact'
+                  : 'capacity offline until healthy'}
           </span>
         </div>
 
@@ -1167,7 +1247,7 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
             <span class="hs-kpi-inline-val hs-explain-dotted" data-severity={openFaultsTotal > 0 ? 'fault' : undefined}>
               {openFaultsTotal}
             </span>
-            <span>open faults</span>
+            <span>{langMode === 'PLAIN' ? 'broken GPUs' : 'open faults'}</span>
           </ExplainPopover>
         </div>
 
@@ -1180,7 +1260,15 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
             >
               {kpi?.baysQuarantined ?? 0}
             </span>
-            <span>{(kpi?.baysQuarantined ?? 0) === 1 ? 'bay quarantined' : 'bays quarantined'}</span>
+            <span>
+              {langMode === 'PLAIN'
+                ? (kpi?.baysQuarantined ?? 0) === 1
+                  ? 'bad socket blocked'
+                  : 'bad sockets blocked'
+                : (kpi?.baysQuarantined ?? 0) === 1
+                  ? 'bay quarantined'
+                  : 'bays quarantined'}
+            </span>
           </ExplainPopover>
         </div>
 
@@ -1342,6 +1430,15 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
                   <button
                     type="button"
                     class="hs-btn hs-btn-primary"
+                    disabled={exploringDemo}
+                    onClick={() => void onExploreDemoHall()}
+                    data-testid="btn-explore-demo-oneclick"
+                  >
+                    {exploringDemo ? 'Launching 2,048-GPU demo…' : 'Explore demo hall (1-click)'}
+                  </button>
+                  <button
+                    type="button"
+                    class="hs-btn"
                     onClick={() =>
                       void navigateToForgeModule('hotswap-admin').then((ok) => {
                         if (!ok) {
@@ -1429,6 +1526,30 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
                       data-testid="btn-hall-tilt"
                     >
                       Tilt view <kbd>T</kbd>
+                    </button>
+                  )}
+
+                  {stageWidthPx >= 760 && (
+                    <button
+                      type="button"
+                      class={`hs-btn hs-btn-quiet ${thermalLensActive ? 'hs-btn-active' : ''}`}
+                      aria-pressed={thermalLensActive ? 'true' : 'false'}
+                      onClick={() => void toggleThermalLens()}
+                      data-testid="btn-thermal-lens"
+                    >
+                      Thermal <kbd>H</kbd>
+                    </button>
+                  )}
+
+                  {stageWidthPx >= 860 && (
+                    <button
+                      type="button"
+                      class={`hs-btn hs-btn-quiet ${cinemaOpen ? 'hs-btn-active' : ''}`}
+                      aria-pressed={cinemaOpen ? 'true' : 'false'}
+                      onClick={() => setCinemaOpen((v) => !v)}
+                      data-testid="btn-cinema-toggle"
+                    >
+                      Cinema
                     </button>
                   )}
 
@@ -1521,6 +1642,26 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
                         <button
                           type="button"
                           class="hs-btn hs-btn-quiet"
+                          onClick={() => {
+                            void toggleThermalLens();
+                            close();
+                          }}
+                        >
+                          {thermalLensActive ? 'Disable thermal lens (H)' : 'Thermal lens (H)'}
+                        </button>
+                        <button
+                          type="button"
+                          class="hs-btn hs-btn-quiet"
+                          onClick={() => {
+                            setCinemaOpen((v) => !v);
+                            close();
+                          }}
+                        >
+                          {cinemaOpen ? 'Close hall cinema' : 'Hall cinema & 75s story'}
+                        </button>
+                        <button
+                          type="button"
+                          class="hs-btn hs-btn-quiet"
                           disabled={!bootstrap.permissions?.EDIT_ISSUES}
                           onClick={() => {
                             setCascadeDialogOpen(true);
@@ -1577,6 +1718,28 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
                 </div>
               )}
 
+              {/* X1 · Hall Cinema Ledger-Proven Replay & 75s Story Mode Bar */}
+              {cinemaOpen && cinemaComp && (() => {
+                const CinemaBar = cinemaComp;
+                return (
+                  <CinemaBar
+                    hall={activeHall}
+                    onFrameStatesChange={setCinemaStates}
+                    onStoryAction={(kind) => {
+                      if (kind === 'WALL_BLAST') triggerFit();
+                      else if (kind === 'THERMAL') void toggleThermalLens();
+                      else if (kind === 'SOLVE') void runSolve();
+                      else if (kind === 'ATC') setActiveTab('MCP');
+                      else if (kind === 'TAMPER') setActiveTab('FRONTIER');
+                    }}
+                    onClose={() => {
+                      setCinemaOpen(false);
+                      setCinemaStates(null);
+                    }}
+                  />
+                );
+              })()}
+
               {/* 60fps Hybrid 2,048-GPU Rack Wall + 28px Legend + 112px Text Cage Rail */}
               <RackWall
                 model={model}
@@ -1595,6 +1758,9 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
                 pulses={pulses}
                 flyToTarget={flyToTarget}
                 fitSeq={fitSeq}
+                thermalLensActive={thermalLensActive}
+                thermalIntensityBySlot={thermalIntensityBySlot}
+                cinemaStateOverrides={cinemaStates}
                 onStageWidthChange={setStageWidthPx}
                 onSelectCell={(idx, multi) => selectSlotIndex(idx, multi, true)}
                 onLassoSelect={(indices) => {
@@ -1656,6 +1822,10 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
                     rtMode={rtMode}
                     onNavigateToSlot={handleNavigateToSlot}
                     onActivateDriftOverlay={handleActivateDriftOverlay}
+                    onActivateThermalLens={() => {
+                      setActiveTab('COMMAND');
+                      if (!thermalLensActive) void toggleThermalLens();
+                    }}
                     onLogCommitted={handleLogCommitted}
                     onRefreshFleet={() => void fetchData(activeHall)}
                   />

@@ -10,7 +10,7 @@
  * - RMA view: unboxed `LineageRingsSvg`, segment evidence, escalation pack, RMA table.
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { IssuePanelResponse } from '../../../shared/apiTypes';
+import type { IssuePanelResponse, PublishDossierResponse } from '../../../shared/apiTypes';
 import { invokeResolver } from '../../../shared/bridge';
 import { useCssVars } from '../../../shared/domStyle';
 import { CopyButton, JsonExportDialog } from '../../../shared/FallbackModals';
@@ -57,7 +57,34 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
   const [selectedSeg, setSelectedSeg] = useState<LineageRingSegment | null>(null);
   const [packExport, setPackExport] = useState<{ title: string; filename: string; jsonText: string } | null>(null);
   const [loadingPack, setLoadingPack] = useState(false);
+  const [publishingDossier, setPublishingDossier] = useState(false);
+  const [dossierNotice, setDossierNotice] = useState<string | null>(null);
   const progressFillRef = useRef<HTMLDivElement>(null);
+
+  const onPublishWaveDossier = async (waveId: string) => {
+    setPublishingDossier(true);
+    setDossierNotice(null);
+    try {
+      const probe = await invokeResolver<{ ok: boolean; available: boolean; spaces: Array<{ id: string }> }>(
+        'probeConfluenceSpaces',
+      ).catch(() => ({ ok: false, available: false, spaces: [] as Array<{ id: string }> }));
+      const spaceId = probe.available ? probe.spaces[0]?.id : undefined;
+      const res = await invokeResolver<PublishDossierResponse>('publishEvidenceDossier', {
+        kind: 'POSTMORTEM_DOSSIER',
+        waveId,
+        ...(spaceId ? { spaceId, dryPreviewOnly: false } : { dryPreviewOnly: true }),
+      });
+      setDossierNotice(
+        res.mode === 'PUBLISHED_CONFLUENCE'
+          ? `Published Confluence evidence dossier (page ${res.pageId}, narration ${res.narrationSource}).`
+          : `Confluence unavailable — generated grounded dossier preview (${res.narrationSource}).`,
+      );
+    } catch (err) {
+      setDossierNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPublishingDossier(false);
+    }
+  };
 
   useEffect(() => {
     if (!issueKey) return;
@@ -397,6 +424,29 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
                 {bridge.rejectedCount} rejected
               </span>
             </div>
+          )}
+        </div>
+      )}
+
+      {/* X3 · Publish Self-Verifying Confluence Evidence Dossier */}
+      {wave?.wave_id && (
+        <div class="hs-col-tight hs-rule-top" data-testid="issue-panel-dossier">
+          <div class="hs-row-between hs-row-wrap">
+            <span class="hs-label hs-ink-1">Confluence evidence room</span>
+            <button
+              type="button"
+              class="hs-btn hs-btn-sm"
+              disabled={publishingDossier}
+              onClick={() => void onPublishWaveDossier(String(wave.wave_id))}
+              data-testid="btn-issue-publish-dossier"
+            >
+              {publishingDossier ? 'Publishing…' : 'Publish evidence dossier'}
+            </button>
+          </div>
+          {dossierNotice && (
+            <span class="hs-note hs-text-ok" role="status" data-testid="issue-dossier-notice">
+              {dossierNotice}
+            </span>
           )}
         </div>
       )}
