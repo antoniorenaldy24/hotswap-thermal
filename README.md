@@ -32,7 +32,7 @@ When a GPU drops off the PCIe bus (`XID 79`) inside a 1,024-GPU synchronous trai
 | Layer | Directory | Responsibility & Invariant |
 | :-- | :-- | :-- |
 | **Contracts** | [`src/contracts/`](./src/contracts) | Strict Zod v4 contracts (`23` generated JSON Schemas in `docs/schemas/`), closed enums, error taxonomy |
-| **Pure Deterministic Core** | [`src/core/`](./src/core) | **100% pure (`INV-05`)**: Engines 1–6 (XID/SMI/DCGM parsers, Bad-Bay/Beta-Binomial/Lemon hazard engine, Impact model, MCF solver + Dual Certificate + Cascade generator, RMA/Burn-in/Escalation Pack, Streaming 3-way Drift + NetBox PATCH compiler), RFC 8785 JCS, `xoshiro128**`, Merkle, Custody Crypto, Seeder |
+| **Pure Deterministic Core** | [`src/core/`](./src/core) | **100% pure (`INV-05`)**: Engines 1–7 (XID/SMI/DCGM parsers with fixed-anchor sliding windows & `DIAG:SOFTWARE_ENV`, Bad-Bay/Beta-Binomial/Lemon hazard engine, Impact model, MCF solver + Dual Certificate + NISE Certified Pareto Frontier + Counterfactual 30d Oracle + Proactive Pre-Positioning MCF + Cascade generator, RMA/Burn-in/Escalation Pack, Streaming 3-way Drift + NetBox PATCH compiler, Physics-Based Thermal Twin & `<20 ms` CDU pump failure simulator), RFC 8785 JCS, `xoshiro128**`, Merkle, Custody Crypto (v1 + v2 soundness), Seeder |
 | **Storage & Concurrency** | [`src/db/`](./src/db), [`migrations/`](./migrations) | 41 TiDB-legal Forge SQL tables (zero FK / recursive CTE / `AUTO_RANDOM`), `P-APPEND`, `P-MOVE`, `P-REAPER`, `P-PRUNE`, `SqlJobGovernor`, `DbClient` payload/limit guards |
 | **Platform Adapters** | [`src/platform/`](./src/platform) | `asUser` / `asApp` Jira ports, KVS secrets & Ed25519/HMAC crypto, `@forge/llm` adapter, `@forge/realtime`, `@forge/events` |
 | **Application Services** | [`src/app/`](./src/app) | Authz Stage-A/B, Faults, Planning, Waves (J0–J4), Portal Cut-Sheet + DOA Retry, RMA, Drift, Header-Last Bridge, Grounded Narration, Cage Captain Router, Seeder & 1-Click Cleanup |
@@ -42,12 +42,15 @@ When a GPU drops off the PCIe bus (`XID 79`) inside a 1,024-GPU synchronous trai
 
 ---
 
-## Verified Seed `20261222` Reproducible Metrics (Profile S)
+## Verified Seed `20261222` Reproducible Metrics (Profile S · `npx tsx tools/print-demo-metrics.ts`)
 
-- **World Digest:** `8a0d4ec2f366e542c8a371b79ff2e52f45cf79d2bd6b46b8b2f543972cc1271c` (`2,048` GPUs, `2,204` tracked serials, `9` active faults)
+- **World Digest:** `8a0d4ec2f366e542c8a371b79ff2e52f45cf79d2bd6b46b8b2f543972cc1271c` (`2,048` GPUs, `2,204` tracked serials, `9` active faults, `140` available spares)
 - **Capacity Offline (`HARD_STALL`):** `$3,814.40/hr` (single 1,024-GPU `J-TRAIN-A` node worked example: `$2,406.40/hr`)
 - **Capacity Offline (`CHECKPOINT_RESTART`):** `$223.60/hr + $1,836.80` one-time restart cost (worked example: `$18.80/hr + $1,203.20`)
-- **Certified Wave Savings vs Greedy Baseline (FCFS + nearest compatible spare):** **$2,946.51 (`15.88%`)** (`93,658,360` vs `111,337,400` cost60), dual certificate verified (`160` residual arcs checked, `maxViolation = 0`, `certSha8 = 610195cf`)
+- **Calibrated Fleet Spare Cover Days:** `H100-SXM5-80G` **`38.8d`** (`74` spares) · `H200-SXM5-141G` **`26.7d`** (`18` spares) · `B200-SXM-LC` **`49.6d`** (`36` spares)
+- **Certified Wave Savings vs Greedy Baseline (FCFS + nearest compatible spare):** **$13,276.80 (`31.50%`)** (`173,216,540` vs `252,877,340` cost60), dual certificate verified (`158` residual arcs checked, `maxViolation = 0`, `certSha8 = 3ffddd0e`, `planDigest = 62625910`)
+- **Certified Pareto Frontier (`X5`, NISE):** **7 verified extreme points & 6 hull segments** (`$15,447.79` min-cash / `$23,751.93` risk → `$22,110.45` balanced / `$6,758.97` risk → `$58,712.59` zero-scarcity / `$0.00` risk; 100% exact-integer `WeightedDualCertificateV1` verified, `maxViolation = 0`). **30-Day Counterfactual Oracle (1,000 CRN trials, Monte Carlo estimate):** *"Spend `$3,716.16` more today → avoid `$20,797.61` expected 30d downtime/expedite (95% CI `$19,647.39`–`$21,947.83`); stockout risk `63.8%` → `55.1%`."*
+- **Physics-Based Thermal Twin (`X2`) & Proactive Pre-Positioning (`X6`):** RLS catches 3 seeded `C4` cold-plate fouling alarms (`+31.6%..+35.6%` `R_th` drift, `z = 7.53..8.01`, advisory-only `I-TWIN-1`); closed-form 2,048-GPU CDU-4 pump failure sim runs in `~2 ms` (`512` B200-LC GPUs, earliest throttle `5.3 s`, `$2,662.40/hr` at risk); proactive MCF pre-positioning moves `38` surplus spares from `SPC-Z` (`14` H200 → `SPC-C`, `24` B200-LC → `SPC-D`) for `$261,040.77` expected shortage reduction (`PrepositionCertificateV1`, `maxViolation = 0`).
 - **Golden Bad-Lot (`LOT-H200-2609B`):** `14/64` failures, Beta-Binomial posterior mean `11.1%`, 95% CrI `6.3%–17.0%` (`p_lo = 63,328 ppm > 50,000 ppm` → `QUARANTINED`)
 
 ---
@@ -81,7 +84,7 @@ forge eligibility -e production
 
 - **Crash-recovery & contention testing:** Crash-recovery paths (`P-REAPER`, concurrent commit/scan retries) are verified in our in-process SQLite TiDB emulation harness; live high-contention Forge TiDB hardening is ongoing.
 - **Realtime hint privacy:** The `@forge/realtime` hint channel carries entity IDs only; all UI payloads are re-fetched under `asUser()` Stage-A/B authorization.
-- **DCGM & NetBox import scope:** DCGM thermal-violation rate detection assumes ≥60 s polling intervals, diagnostic log parsing is conservative, and `netbox-sync-agent snapshot push --from netbox` expects canonical slot naming (`H1.C2.R12.N03.G04`).
+- **DCGM & NetBox import scope:** DCGM thermal/power violation rate detection uses fixed-anchor ≥60 s sliding windows (supporting 10 s / 15 s / 30 s polling intervals), non-hardware `dcgmi diag` failures classify cleanly as `DIAG:SOFTWARE_ENV`, and `netbox-sync-agent snapshot push --from netbox` expects canonical slot naming (`H1.C2.R12.N03.G04`).
 
 ---
 

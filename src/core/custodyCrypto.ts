@@ -254,7 +254,7 @@ export interface ChainVerifyHead {
 }
 
 export interface ChainVerificationIssue {
-  kind: 'CHAIN_BREAK' | 'SIG_INVALID' | 'DOUBLE_ENTRY';
+  kind: 'CHAIN_BREAK' | 'SIG_INVALID' | 'DOUBLE_ENTRY' | 'EXTRA_LEG' | 'ZERO_DELTA';
   seam: boolean;
   seq?: number;
   leg?: number;
@@ -263,6 +263,7 @@ export interface ChainVerificationIssue {
 
 export interface ChainVerificationResult {
   ok: boolean;
+  verifierVersion: 1 | 2;
   rootSignatureStatus: 'VALID' | 'UNSIGNED' | 'INVALID' | 'SKIPPED';
   legsVerified: number;
   blocksVerified: number;
@@ -270,11 +271,13 @@ export interface ChainVerificationResult {
 }
 
 /**
- * Seam-anchored cage shard chain verification (`02` §3.4/§3.5, `06` §7.3, C2-P5, T-CUS-03/04/17/20).
+ * Seam-anchored cage shard chain verification (`02` §3.4/§3.5, `06` §7.3, C2-P5, T-CUS-03/04/17/20, ARM-5).
  * Verifies:
  * - Genesis or signed `EPOCH` prune anchor seam (`to_seq`, `to_head_hash`, `to_head_intent_id`, signature).
  * - Strict sequential `seq`, `leg`, `prevHash`, `prevIntentId`, recomputed `entryHash` (incl. `LP(channel)`).
  * - Per-block double-entry conservation (`Σδ = 0` per block AND per moved serial).
+ * - Under `verifierVersion: 2` (ARM-5): ALSO rejects out-of-range/extra legs, duplicate `(seq, leg)` entries,
+ *   and zero-delta / no-op blocks where a serial's legs self-cancel at the exact same location.
  * - Head hash match and Ed25519 root signature (supports key rotation via `publicKeysById` and `UNSIGNED` heads).
  */
 export function verifyCageChain(params: {
@@ -285,7 +288,10 @@ export function verifyCageChain(params: {
   publicKeysById?: ReadonlyMap<string, string>;
   verifyPort?: Ed25519VerifyPort;
   hashPort?: HashPort;
+  /** Defaults to `1` for backward compatibility; pass `2` for strict ARM-5 soundness rules. */
+  verifierVersion?: 1 | 2;
 }): ChainVerificationResult {
+  const verifierVersion: 1 | 2 = params.verifierVersion ?? 1;
   const hashPort = params.hashPort ?? PURE_HASH_PORT;
   const issues: ChainVerificationIssue[] = [];
   const head = params.head;
@@ -302,7 +308,7 @@ export function verifyCageChain(params: {
       seq: head.prunedThroughSeq,
       reason: `Negative prunedThroughSeq=${head.prunedThroughSeq}`,
     });
-    return { ok: false, rootSignatureStatus: 'SKIPPED', legsVerified: 0, blocksVerified: 0, issues };
+    return { ok: false, verifierVersion, rootSignatureStatus: 'SKIPPED', legsVerified: 0, blocksVerified: 0, issues };
   }
 
   if (head.prunedThroughSeq > 0 && head.prunedThroughSeq >= head.seq) {
@@ -312,7 +318,7 @@ export function verifyCageChain(params: {
       seq: head.prunedThroughSeq,
       reason: `Illegal prune state: prunedThroughSeq (${head.prunedThroughSeq}) >= head.seq (${head.seq}) violates P-PRUNE G3`,
     });
-    return { ok: false, rootSignatureStatus: 'SKIPPED', legsVerified: 0, blocksVerified: 0, issues };
+    return { ok: false, verifierVersion, rootSignatureStatus: 'SKIPPED', legsVerified: 0, blocksVerified: 0, issues };
   }
 
   if (head.prunedThroughSeq > 0) {
@@ -323,7 +329,7 @@ export function verifyCageChain(params: {
         seam: true,
         reason: `prunedThroughSeq=${head.prunedThroughSeq} requires pruned EPOCH seal ${head.prunedSealId ?? 'null'}`,
       });
-      return { ok: false, rootSignatureStatus: 'SKIPPED', legsVerified: 0, blocksVerified: 0, issues };
+      return { ok: false, verifierVersion, rootSignatureStatus: 'SKIPPED', legsVerified: 0, blocksVerified: 0, issues };
     }
     if (
       seal.kind !== 'EPOCH' ||
@@ -366,10 +372,35 @@ export function verifyCageChain(params: {
     expectedPrevIntentId = null;
   }
 
-  // Group legs by seq in canonical order
+  // Group legs by seq in canonical order; under verifierVersion 2 reject extra/out-of-range/duplicate legs (ARM-5)
   const sorted = params.legs.slice().sort((a, b) => a.seq - b.seq || a.leg - b.leg);
   const bySeq = new Map<number, CustodyLegV1[]>();
+  const seenSeqLeg = new Set<string>();
   for (const l of sorted) {
+    if (verifierVersion >= 2) {
+      if (l.seq < startSeq || l.seq > head.seq) {
+        issues.push({
+          kind: 'EXTRA_LEG',
+          seam: false,
+          seq: l.seq,
+          leg: l.leg,
+          reason: `Out-of-range leg seq=${l.seq} leg=${l.leg} outside expected (${head.prunedThroughSeq}, ${head.seq}]`,
+        });
+        continue;
+      }
+      const key = `${l.seq}:${l.leg}`;
+      if (seenSeqLeg.has(key)) {
+        issues.push({
+          kind: 'EXTRA_LEG',
+          seam: false,
+          seq: l.seq,
+          leg: l.leg,
+          reason: `Duplicate leg entry at seq=${l.seq} leg=${l.leg}`,
+        });
+        continue;
+      }
+      seenSeqLeg.add(key);
+    }
     let arr = bySeq.get(l.seq);
     if (!arr) {
       arr = [];
@@ -408,6 +439,7 @@ export function verifyCageChain(params: {
 
     let blockDeltaSum = 0;
     const serialDelta = new Map<string, number>();
+    const serialLocDelta = new Map<string, Map<string, number>>();
 
     for (let i = 0; i < blockLegs.length; i++) {
       const leg = blockLegs[i]!;
@@ -459,6 +491,12 @@ export function verifyCageChain(params: {
       }
       blockDeltaSum += leg.delta;
       serialDelta.set(leg.serial, (serialDelta.get(leg.serial) ?? 0) + leg.delta);
+      let locMap = serialLocDelta.get(leg.serial);
+      if (!locMap) {
+        locMap = new Map<string, number>();
+        serialLocDelta.set(leg.serial, locMap);
+      }
+      locMap.set(leg.locRef, (locMap.get(leg.locRef) ?? 0) + leg.delta);
       runningHash = leg.entryHash;
       legsVerified++;
     }
@@ -479,6 +517,26 @@ export function verifyCageChain(params: {
           seq,
           reason: `Serial ${sn} in block seq=${seq} violates Σδ = 0 (sum=${sum})`,
         });
+      }
+    }
+    // ARM-5 (verifierVersion 2): reject zero-delta / no-op blocks where a serial has zero net change at every location
+    if (verifierVersion >= 2) {
+      for (const [sn, locMap] of serialLocDelta) {
+        let hasNetMove = false;
+        for (const net of locMap.values()) {
+          if (net !== 0) {
+            hasNetMove = true;
+            break;
+          }
+        }
+        if (!hasNetMove) {
+          issues.push({
+            kind: 'ZERO_DELTA',
+            seam: false,
+            seq,
+            reason: `Zero-delta no-op block detected for serial ${sn} at seq=${seq}`,
+          });
+        }
       }
     }
 
@@ -533,6 +591,7 @@ export function verifyCageChain(params: {
 
   return {
     ok: issues.length === 0,
+    verifierVersion,
     rootSignatureStatus,
     legsVerified,
     blocksVerified,
@@ -563,7 +622,9 @@ export interface WalkContinuityResult {
 export function verifyGlobalWalkContinuity(
   allCanonicalLegs: readonly CustodyLegV1[],
   currentLocationBySerial: ReadonlyMap<string, string>,
+  options: { verifierVersion?: 1 | 2 } = {},
 ): WalkContinuityResult {
+  const verifierVersion: 1 | 2 = options.verifierVersion ?? 1;
   const bySerial = new Map<string, CustodyLegV1[]>();
   for (const leg of allCanonicalLegs) {
     let arr = bySerial.get(leg.serial);
@@ -576,6 +637,18 @@ export function verifyGlobalWalkContinuity(
 
   const violations: WalkContinuityViolation[] = [];
   let movesChecked = 0;
+
+  // Under verifierVersion 2 (ARM-5), every tracked serial in currentLocationBySerial MUST have >= 1 genesis/move leg
+  if (verifierVersion >= 2) {
+    for (const expectedSerial of Array.from(currentLocationBySerial.keys()).sort(compareAscii)) {
+      if (!bySerial.has(expectedSerial)) {
+        violations.push({
+          serial: expectedSerial,
+          reason: `Serial ${expectedSerial} has 0 canonical custody legs (missing genesis record)`,
+        });
+      }
+    }
+  }
 
   const serials = Array.from(bySerial.keys()).sort(compareAscii);
   for (const serial of serials) {
@@ -717,6 +790,16 @@ export function prepareEpochSeal(
       'E_VALIDATION',
       `EPOCH seal missing terminal block seq=${params.toSeq} (highest found=${last.seq})`,
     );
+  }
+  // ARM-5: Enforce gap-free contiguous sequence coverage across EVERY seq in (fromSeq, toSeq]
+  const presentSeqs = new Set<number>(filtered.map((l) => l.seq));
+  for (let seq = params.fromSeq + 1; seq <= params.toSeq; seq++) {
+    if (!presentSeqs.has(seq)) {
+      throw new HotswapError(
+        'E_VALIDATION',
+        `Cannot prepare EPOCH seal for ${params.cageId} (${params.fromSeq}, ${params.toSeq}]: missing sequence gap at seq=${seq}`,
+      );
+    }
   }
   const merkleRoot = computeMerkleRoot(
     filtered.map((l) => l.entryHash),

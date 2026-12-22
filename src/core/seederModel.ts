@@ -319,13 +319,15 @@ export function generateSeedWorld(
     { chassisType: 'HGX-B200-8GPU-LC', gpusPerNode: 8, fruBlastGpus: 8, swapMin: 120, coolingClass: 'LIQUID_CDU', demoBatchId },
   ];
 
+  // Calibrated fleet Gamma-Poisson failure priors reflecting realistic AI cluster annualized turnover
+  // so operational spare cover days sit in realistic 25–45d scarcity windows (not 880d–1390d) (`X5`).
   const skuProfiles: SeedSkuProfile[] = [
     {
       skuClass: 'H100-SXM5-80G',
       leadTimeDays: 14,
       expediteCents: 450_000,
       expediteEtaMin: 1440,
-      lambdaPriorFail: 1,
+      lambdaPriorFail: 175,
       lambdaPriorGpuDays: 4000,
       demoBatchId,
     },
@@ -334,7 +336,7 @@ export function generateSeedWorld(
       leadTimeDays: 21,
       expediteCents: 650_000,
       expediteEtaMin: 1440,
-      lambdaPriorFail: 1,
+      lambdaPriorFail: 48,
       lambdaPriorGpuDays: 4000,
       demoBatchId,
     },
@@ -343,7 +345,7 @@ export function generateSeedWorld(
       leadTimeDays: 28,
       expediteCents: 850_000,
       expediteEtaMin: 1440,
-      lambdaPriorFail: 1,
+      lambdaPriorFail: 68,
       lambdaPriorGpuDays: 4000,
       demoBatchId,
     },
@@ -1059,11 +1061,26 @@ export function buildSolverInputFromSeedWorld(
 
   const skuByClass = new Map(world.skuProfiles.map((s) => [s.skuClass, s]));
 
-  // Count installed slots per (homeCage, sku) and available eligible spares per (cage, sku)
+  // Match live SQL `loadPlanningContextFromDb` / `buildSolverInputFromContext` verbatim so
+  // pure seeder metrics and live TiDB UI metrics agree to the exact single cost60 unit!
   const installedByPool = new Map<string, number>();
+  const installedBySku = new Map<string, number>();
+  const slotSkuMap = new Map<string, string>();
   for (const s of world.slots) {
+    slotSkuMap.set(s.slotPath, s.requiredSku);
     const k = `${s.homeCageId}|${s.requiredSku}`;
     installedByPool.set(k, (installedByPool.get(k) ?? 0) + 1);
+    installedBySku.set(s.requiredSku, (installedBySku.get(s.requiredSku) ?? 0) + 1);
+  }
+  const cutoff90d = Math.max(0, world.nowMs - 90 * 86_400_000);
+  const failures90dBySku = new Map<string, number>();
+  for (const fe of world.faultEvents) {
+    if ((fe.axis === 'CARD_HW' || fe.axis === 'SLOT_HW') && fe.observedAtMs >= cutoff90d) {
+      const sku = slotSkuMap.get(fe.slotPath);
+      if (sku) {
+        failures90dBySku.set(sku, (failures90dBySku.get(sku) ?? 0) + 1);
+      }
+    }
   }
   const onHandByPool = new Map<string, number>();
   for (const u of units) {
@@ -1073,22 +1090,23 @@ export function buildSolverInputFromSeedWorld(
   }
 
   const scarcity = [];
-  for (const [poolKey, onHand] of onHandByPool) {
+  for (const [poolKey, onHand] of [...onHandByPool.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
     const pipe = poolKey.indexOf('|');
     const cageId = poolKey.slice(0, pipe);
     const sku = poolKey.slice(pipe + 1);
     const skuProf = skuByClass.get(sku)!;
-    const installedCount = installedByPool.get(poolKey) ?? 64;
+    const installedInCage = installedByPool.get(poolKey) ?? 0;
+    const totalSkuInstalled = installedBySku.get(sku) ?? 0;
     const curve = computeScarcityCurve({
       cageId,
       sku,
       onHand,
-      maxUnits: faults.length,
-      installedCount,
+      maxUnits: Math.max(1, faults.length),
+      installedCount: installedInCage,
       leadTimeDays: skuProf.leadTimeDays,
       expediteCents: skuProf.expediteCents,
-      trailingFailures90d: 4,
-      trailingGpuDays90d: 90 * Math.max(installedCount, 64),
+      trailingFailures90d: failures90dBySku.get(sku) ?? 0,
+      trailingGpuDays90d: Math.max(1, totalSkuInstalled * 90),
       lambdaPriorFail: skuProf.lambdaPriorFail,
       lambdaPriorGpuDays: skuProf.lambdaPriorGpuDays,
     });

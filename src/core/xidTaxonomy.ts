@@ -172,6 +172,14 @@ const TAXONOMY_ENTRIES: readonly SignalTaxonomyEntry[] = [
     policy: 'RECORD_ONLY',
     rmaEligibleEvidence: false,
   },
+  {
+    signalCode: 'DIAG:SOFTWARE_ENV',
+    displayCode: 'DIAG:SOFTWARE_ENV',
+    description: 'Non-hardware DCGM diagnostic software, driver, or environment failure',
+    axis: 'APP_IGNORED',
+    policy: 'RECORD_ONLY',
+    rmaEligibleEvidence: false,
+  },
 ];
 
 export const XID_TAXONOMY_V1: ReadonlyMap<string, SignalTaxonomyEntry> = new Map(
@@ -182,16 +190,18 @@ export function listTaxonomyEntries(): readonly SignalTaxonomyEntry[] {
   return TAXONOMY_ENTRIES;
 }
 
-const XID_SIGNAL_RE = /^XID:(\d{1,3})$/;
+const XID_SIGNAL_RE = /^XID:0*(\d{1,3})$/;
 
 export function classifySignalCode(rawCode: string): SignalTaxonomyEntry {
-  const code = rawCode.trim().toUpperCase();
+  const trimmed = rawCode.trim().toUpperCase();
+  const xidMatch = XID_SIGNAL_RE.exec(trimmed);
+  // Normalize zero-padded XIDs (e.g. XID:079 -> XID:79) before taxonomy lookup (AB-08)
+  const code = xidMatch ? `XID:${Number(xidMatch[1])}` : trimmed;
   const known = XID_TAXONOMY_V1.get(code);
   if (known) {
     return known;
   }
 
-  const xidMatch = XID_SIGNAL_RE.exec(code);
   if (xidMatch) {
     const n = Number(xidMatch[1]);
     return {

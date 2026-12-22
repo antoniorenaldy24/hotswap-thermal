@@ -12,5 +12,6 @@ export default defineConfig({
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
     globals: false,
     reporters: ['default'],
+    maxWorkers: 4,
   },
 });

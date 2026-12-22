@@ -63,6 +63,8 @@ export interface ParseLogOptions {
   bootTimeMs?: number;
   resolutionContext?: ResolutionContext;
   previousDcgmSamples?: ReadonlyMap<string, DcgmFieldSample>;
+  /** Optional sink for updated fixed-window DCGM anchors (`ARM-8 H-02`). */
+  onDcgmAnchors?: (anchors: ReadonlyMap<string, DcgmFieldSample>) => void;
 }
 
 /**
@@ -307,6 +309,7 @@ function tryParseJsonFormat(
     // (c) DCGM field dump
     if (isDcgmFieldDumpObject(rec)) {
       const dump = parseDcgmFieldDumpJson(rec, options.ingestTimeMs, options.previousDcgmSamples);
+      options.onDcgmAnchors?.(dump.anchors);
       return {
         signals: dump.signals.map((sig, idx) =>
           resolveSignalContext(sig, dump.signalHints[idx] ?? {}, options.resolutionContext),

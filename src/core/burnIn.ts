@@ -18,6 +18,8 @@ export interface BurnInHardwareEvent {
 
 export interface BurnInEvaluationInput {
   serial: string;
+  /** Optional target GPU index for multi-GPU diagnostic JSONs that omit per-test `serial` (ARM-8 H-05). */
+  targetGpuId?: number;
   diag: Pick<DcgmDiagReport, 'level' | 'tests'>;
   burnInStartedAtMs: number;
   nowMs: number;
@@ -44,11 +46,23 @@ export function evaluateBurnIn(input: BurnInEvaluationInput): BurnInEvaluationRe
   const soakMs = soakHours * 3_600_000;
   const allowedSet = new Set((input.allowedSkips ?? []).map((s) => s.toLowerCase()));
 
+  // ARM-8 (H-05): Filter multi-GPU diagnostic tests by target serial (or targetGpuId)
+  // so another GPU's failure in the same 8-GPU HGX node never misattributes blame.
+  const normalizedTargetSerial = input.serial.trim().toUpperCase();
+  const hasAnySerialTags = input.diag.tests.some((t) => typeof t.serial === 'string' && t.serial.trim().length > 0);
+  const relevantTests = hasAnySerialTags
+    ? input.diag.tests.filter(
+        (t) => typeof t.serial === 'string' && t.serial.trim().toUpperCase() === normalizedTargetSerial,
+      )
+    : input.targetGpuId !== undefined
+      ? input.diag.tests.filter((t) => t.gpuId === input.targetGpuId)
+      : input.diag.tests;
+
   const failedTests: string[] = [];
   const unallowedSkips: string[] = [];
   let hasWarn = false;
 
-  for (const t of input.diag.tests) {
+  for (const t of relevantTests) {
     if (t.status === 'Fail') {
       failedTests.push(t.testName);
     } else if (t.status === 'Skip') {
@@ -79,7 +93,7 @@ export function evaluateBurnIn(input: BurnInEvaluationInput): BurnInEvaluationRe
     verdict = 'FAIL';
   } else if (
     input.diag.level >= MIN_BURN_IN_DIAG_LEVEL &&
-    input.diag.tests.length > 0 &&
+    relevantTests.length > 0 &&
     unallowedSkips.length === 0 &&
     !hasWarn
   ) {
@@ -102,7 +116,7 @@ export function evaluateBurnIn(input: BurnInEvaluationInput): BurnInEvaluationRe
     inputs: [
       { label: 'Serial', value: input.serial },
       { label: 'DCGM Diag Level', value: input.diag.level },
-      { label: 'Tests Evaluated', value: input.diag.tests.length },
+      { label: 'Tests Evaluated', value: relevantTests.length },
       { label: 'Required Soak Window', value: soakHours, unit: 'hours' },
       { label: 'Elapsed Soak Time', value: (elapsedMs / 3_600_000).toFixed(1), unit: 'hours' },
     ],

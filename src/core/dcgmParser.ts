@@ -43,6 +43,8 @@ export interface DcgmFieldDumpResult {
   signals: ParsedSignal[];
   signalHints: DcgmSignalResolutionHints[];
   samples: DcgmFieldSample[];
+  /** Updated fixed-window anchors per entityKey (persist across <60 s polling ticks, ARM-8 H-02). */
+  anchors: ReadonlyMap<string, DcgmFieldSample>;
   warnings: string[];
 }
 
@@ -168,15 +170,47 @@ export function parseDcgmDiagJson(obj: unknown, ingestTimeMs: number): DcgmDiagR
 
         if (status === 'Fail') {
           const infoLow = (info ?? '').toLowerCase();
-          let signalCode = 'XID:95';
+          const catLow = categoryName.toLowerCase();
+          const testLow = testName.toLowerCase();
+          // ARM-8 (H-03): Never fabricate XID:95 (SWAP) for non-hardware/software/deployment diag failures.
+          const isSoftwareEnvFailure =
+            catLow.includes('deployment') ||
+            catLow.includes('software') ||
+            testLow.includes('software') ||
+            testLow.includes('blacklist') ||
+            testLow.includes('driver') ||
+            testLow.includes('cuda') ||
+            testLow.includes('permission') ||
+            testLow.includes('infolom') ||
+            /\b(driver|cuda|library|libraries|version mismatch|permission|blacklist|persistence mode|environment|process running)\b/.test(
+              infoLow,
+            );
+
+          let signalCode = 'DIAG:SOFTWARE_ENV';
           if (infoLow.includes('remap')) {
             signalCode = 'SMI:REMAP_FAILURE';
-          } else if (infoLow.includes('thermal')) {
+          } else if (infoLow.includes('thermal') || infoLow.includes('overheat')) {
             signalCode = 'DCGM:THERMAL_VIOLATION';
           } else if (infoLow.includes('power')) {
             signalCode = 'DCGM:POWER_VIOLATION';
-          } else if (testName.toLowerCase().includes('memory') || infoLow.includes('ecc')) {
+          } else if (
+            !isSoftwareEnvFailure &&
+            (testLow.includes('memory') || infoLow.includes('ecc') || infoLow.includes('dbe') || infoLow.includes('sbe'))
+          ) {
             signalCode = 'XID:48';
+          } else if (!isSoftwareEnvFailure && (infoLow.includes('fallen off the bus') || infoLow.includes('xid 79'))) {
+            signalCode = 'XID:79';
+          } else if (
+            !isSoftwareEnvFailure &&
+            (infoLow.includes('uncontained') ||
+              infoLow.includes('xid 95') ||
+              catLow.includes('hardware') ||
+              catLow.includes('stress') ||
+              testLow.includes('diagnostic') ||
+              testLow.includes('pcie') ||
+              testLow.includes('nvlink'))
+          ) {
+            signalCode = 'XID:95';
           }
           const entry = classifySignalCode(signalCode);
           const recHost = typeof r['host'] === 'string' ? r['host'] : rootHost;
@@ -232,7 +266,7 @@ export function parseDcgmFieldDumpJson(
   const warnings: string[] = [];
 
   if (!isRecord(obj) || !Array.isArray(obj['entities'])) {
-    return { signals, signalHints, samples, warnings: ['Not a valid DCGM field dump'] };
+    return { signals, signalHints, samples, anchors: new Map(), warnings: ['Not a valid DCGM field dump'] };
   }
 
   const defaultUnit: 'ns' | 'us' | 'ms' =
@@ -240,10 +274,13 @@ export function parseDcgmFieldDumpJson(
       ? obj['counterUnit']
       : 'ns';
 
-  const latestByEntity = new Map<string, DcgmFieldSample>();
+  // Fixed-anchor window state per entityKey (`ARM-8 H-02`):
+  // Keep anchor pinned until `observedAtMs - anchor.timestampMs >= MIN_VIOLATION_WINDOW_MS (60 s)`
+  // so 10 s / 15 s / 30 s DCGM polling accumulates across the window instead of resetting every tick.
+  const anchorByEntity = new Map<string, DcgmFieldSample>();
   if (previousSamples) {
     for (const [k, v] of previousSamples) {
-      latestByEntity.set(k, v);
+      anchorByEntity.set(k, v);
     }
   }
 
@@ -254,11 +291,17 @@ export function parseDcgmFieldDumpJson(
     const fields = isRecord(ent['fields']) ? (ent['fields'] as Record<string, unknown>) : {};
     const gpuUuid = typeof ent['uuid'] === 'string' ? ent['uuid'] : undefined;
     const serial = typeof ent['serial'] === 'string' ? normalizeSerial(ent['serial']) : undefined;
-    const pciBusId = typeof ent['pciBusId'] === 'string' ? normalizePciBusId(ent['pciBusId']) : undefined;
-    const host = typeof ent['host'] === 'string' ? ent['host'] : undefined;
+    const pciBusRaw = typeof ent['pciBusId'] === 'string' ? ent['pciBusId'] : typeof ent['pci_bus_id'] === 'string' ? ent['pci_bus_id'] : undefined;
+    const pciBusId = pciBusRaw ? normalizePciBusId(pciBusRaw) : undefined;
+    const host =
+      typeof ent['host'] === 'string'
+        ? ent['host']
+        : typeof obj['host'] === 'string'
+          ? obj['host']
+          : undefined;
     const nodePath = typeof ent['nodePath'] === 'string' ? ent['nodePath'] : undefined;
     const slotPath = typeof ent['slotPath'] === 'string' ? ent['slotPath'] : undefined;
-    const gpuIdRaw = ent['gpuId'];
+    const gpuIdRaw = ent['gpuId'] ?? ent['gpu_id'];
     const gpuIndexNum =
       typeof gpuIdRaw === 'number' && Number.isInteger(gpuIdRaw) && gpuIdRaw >= 0
         ? gpuIdRaw
@@ -270,7 +313,13 @@ export function parseDcgmFieldDumpJson(
 
     let observedAtMs = Math.trunc(ingestTimeMs);
     let observedSrc: 'ABSOLUTE' | 'INGEST_TIME' = 'INGEST_TIME';
-    const tsRaw = ent['observedAtMs'] ?? ent['timestampMs'] ?? ent['observedAt'] ?? obj['timestampMs'];
+    const tsRaw =
+      ent['observedAtMs'] ??
+      ent['timestampMs'] ??
+      ent['timestamp_ms'] ??
+      ent['observedAt'] ??
+      obj['timestampMs'] ??
+      obj['timestamp_ms'];
     if (typeof tsRaw === 'number' && Number.isFinite(tsRaw)) {
       observedAtMs = Math.trunc(tsRaw < 1e12 ? tsRaw * 1000 : tsRaw);
       observedSrc = 'ABSOLUTE';
@@ -282,8 +331,8 @@ export function parseDcgmFieldDumpJson(
       }
     }
 
-    const thermalRaw = fields['DCGM_FI_DEV_THERMAL_VIOLATION'];
-    const powerRaw = fields['DCGM_FI_DEV_POWER_VIOLATION'];
+    const thermalRaw = fields['DCGM_FI_DEV_THERMAL_VIOLATION'] ?? fields['240'];
+    const powerRaw = fields['DCGM_FI_DEV_POWER_VIOLATION'] ?? fields['241'];
     const thermalViolation = typeof thermalRaw === 'number' && Number.isFinite(thermalRaw) ? thermalRaw : undefined;
     const powerViolation = typeof powerRaw === 'number' && Number.isFinite(powerRaw) ? powerRaw : undefined;
     const unit: 'ns' | 'us' | 'ms' =
@@ -291,7 +340,7 @@ export function parseDcgmFieldDumpJson(
         ? ent['counterUnit']
         : defaultUnit;
 
-    const prev = latestByEntity.get(entityKey);
+    const anchor = anchorByEntity.get(entityKey);
     const curSample: DcgmFieldSample = {
       entityKey,
       timestampMs: observedAtMs,
@@ -300,68 +349,88 @@ export function parseDcgmFieldDumpJson(
       counterUnit: unit,
     };
     samples.push(curSample);
-    latestByEntity.set(entityKey, curSample);
 
-    if (prev) {
-      const elapsedMs = observedAtMs - prev.timestampMs;
-      if (elapsedMs >= MIN_VIOLATION_WINDOW_MS) {
-        const denom = elapsedMs * unitScalePerMs(unit);
-        const resHints: DcgmSignalResolutionHints = {
-          ...(slotPath ? { explicitSlotPath: slotPath } : {}),
-          ...(nodePath ? { nodePath } : {}),
-          ...(gpuIndexNum !== undefined ? { gpuIndex: gpuIndexNum } : {}),
-        };
-        if (thermalViolation !== undefined && prev.thermalViolation !== undefined) {
-          const delta = thermalViolation - prev.thermalViolation;
-          if (delta >= 0 && delta / denom >= MIN_VIOLATION_RATIO) {
-            const entry = classifySignalCode('DCGM:THERMAL_VIOLATION');
-            signals.push({
-              lineNo: i + 1,
-              sourceFormat: 'DCGM_FIELDS',
-              rawExcerpt: sanitizeExcerpt(
-                `DCGM_FI_DEV_THERMAL_VIOLATION ratio=${((delta / denom) * 100).toFixed(2)}% over ${Math.round(elapsedMs / 1000)}s`,
-              ),
-              ...(host ? { host } : {}),
-              ...(pciBusId ? { pciBusId } : {}),
-              ...(gpuUuid ? { gpuUuid } : {}),
-              ...(serial ? { serial } : {}),
-              signalCode: entry.signalCode,
-              axis: entry.axis,
-              policy: entry.policy,
-              observedAtMs,
-              observedSrc,
-              resolution: { status: 'NEEDS_NODE_CONTEXT' },
-            });
-            signalHints.push(resHints);
-          }
-        }
-        if (powerViolation !== undefined && prev.powerViolation !== undefined) {
-          const delta = powerViolation - prev.powerViolation;
-          if (delta >= 0 && delta / denom >= MIN_VIOLATION_RATIO) {
-            const entry = classifySignalCode('DCGM:POWER_VIOLATION');
-            signals.push({
-              lineNo: i + 1,
-              sourceFormat: 'DCGM_FIELDS',
-              rawExcerpt: sanitizeExcerpt(
-                `DCGM_FI_DEV_POWER_VIOLATION ratio=${((delta / denom) * 100).toFixed(2)}% over ${Math.round(elapsedMs / 1000)}s`,
-              ),
-              ...(host ? { host } : {}),
-              ...(pciBusId ? { pciBusId } : {}),
-              ...(gpuUuid ? { gpuUuid } : {}),
-              ...(serial ? { serial } : {}),
-              signalCode: entry.signalCode,
-              axis: entry.axis,
-              policy: entry.policy,
-              observedAtMs,
-              observedSrc,
-              resolution: { status: 'NEEDS_NODE_CONTEXT' },
-            });
-            signalHints.push(resHints);
-          }
+    if (!anchor) {
+      anchorByEntity.set(entityKey, curSample);
+      continue;
+    }
+
+    const elapsedMs = observedAtMs - anchor.timestampMs;
+    const thermalReset =
+      thermalViolation !== undefined &&
+      anchor.thermalViolation !== undefined &&
+      thermalViolation < anchor.thermalViolation;
+    const powerReset =
+      powerViolation !== undefined &&
+      anchor.powerViolation !== undefined &&
+      powerViolation < anchor.powerViolation;
+
+    // Out-of-order sample or counter reset (GPU reset/reboot) re-anchors cleanly
+    if (elapsedMs < 0 || thermalReset || powerReset) {
+      anchorByEntity.set(entityKey, curSample);
+      continue;
+    }
+
+    // Hold anchor fixed until >= 60 s have elapsed (`ARM-8 H-02`)
+    if (elapsedMs >= MIN_VIOLATION_WINDOW_MS) {
+      const denom = elapsedMs * unitScalePerMs(unit);
+      const resHints: DcgmSignalResolutionHints = {
+        ...(slotPath ? { explicitSlotPath: slotPath } : {}),
+        ...(nodePath ? { nodePath } : {}),
+        ...(gpuIndexNum !== undefined ? { gpuIndex: gpuIndexNum } : {}),
+      };
+      if (thermalViolation !== undefined && anchor.thermalViolation !== undefined) {
+        const delta = thermalViolation - anchor.thermalViolation;
+        if (delta >= 0 && delta / denom >= MIN_VIOLATION_RATIO) {
+          const entry = classifySignalCode('DCGM:THERMAL_VIOLATION');
+          signals.push({
+            lineNo: i + 1,
+            sourceFormat: 'DCGM_FIELDS',
+            rawExcerpt: sanitizeExcerpt(
+              `DCGM_FI_DEV_THERMAL_VIOLATION ratio=${((delta / denom) * 100).toFixed(2)}% over ${Math.round(elapsedMs / 1000)}s`,
+            ),
+            ...(host ? { host } : {}),
+            ...(pciBusId ? { pciBusId } : {}),
+            ...(gpuUuid ? { gpuUuid } : {}),
+            ...(serial ? { serial } : {}),
+            signalCode: entry.signalCode,
+            axis: entry.axis,
+            policy: entry.policy,
+            observedAtMs,
+            observedSrc,
+            resolution: { status: 'NEEDS_NODE_CONTEXT' },
+          });
+          signalHints.push(resHints);
         }
       }
+      if (powerViolation !== undefined && anchor.powerViolation !== undefined) {
+        const delta = powerViolation - anchor.powerViolation;
+        if (delta >= 0 && delta / denom >= MIN_VIOLATION_RATIO) {
+          const entry = classifySignalCode('DCGM:POWER_VIOLATION');
+          signals.push({
+            lineNo: i + 1,
+            sourceFormat: 'DCGM_FIELDS',
+            rawExcerpt: sanitizeExcerpt(
+              `DCGM_FI_DEV_POWER_VIOLATION ratio=${((delta / denom) * 100).toFixed(2)}% over ${Math.round(elapsedMs / 1000)}s`,
+            ),
+            ...(host ? { host } : {}),
+            ...(pciBusId ? { pciBusId } : {}),
+            ...(gpuUuid ? { gpuUuid } : {}),
+            ...(serial ? { serial } : {}),
+            signalCode: entry.signalCode,
+            axis: entry.axis,
+            policy: entry.policy,
+            observedAtMs,
+            observedSrc,
+            resolution: { status: 'NEEDS_NODE_CONTEXT' },
+          });
+          signalHints.push(resHints);
+        }
+      }
+      // Slide window anchor forward only AFTER evaluating a complete >= 60 s window
+      anchorByEntity.set(entityKey, curSample);
     }
   }
 
-  return { signals, signalHints, samples, warnings };
+  return { signals, signalHints, samples, anchors: anchorByEntity, warnings };
 }

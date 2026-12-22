@@ -24,9 +24,9 @@ import {
 const INGEST_MS = Date.UTC(2026, 0, 2, 12, 0, 0); // 2026-01-02T12:00:00Z
 
 describe('Engine 1 — NVIDIA XID/DCGM/SMI Parser & Classifier (T-XID-01..14)', () => {
-  it('T-XID-01: pins every canonical XID_TAXONOMY_V1 row including PORTAL:DOA_POWER_ON', () => {
+  it('T-XID-01: pins every canonical XID_TAXONOMY_V1 row including PORTAL:DOA_POWER_ON and DIAG:SOFTWARE_ENV', () => {
     const entries = listTaxonomyEntries();
-    expect(entries.length).toBe(17);
+    expect(entries.length).toBe(18);
 
     const expected: Array<[string, string, string]> = [
       ['XID:79', 'SLOT_HW', 'OFFLINE'],
@@ -46,6 +46,7 @@ describe('Engine 1 — NVIDIA XID/DCGM/SMI Parser & Classifier (T-XID-01..14)', 
       ['XID:13', 'APP_IGNORED', 'RECORD_ONLY'],
       ['XID:31', 'APP_IGNORED', 'RECORD_ONLY'],
       ['XID:43', 'APP_IGNORED', 'RECORD_ONLY'],
+      ['DIAG:SOFTWARE_ENV', 'APP_IGNORED', 'RECORD_ONLY'],
     ];
 
     for (const [code, axis, policy] of expected) {
