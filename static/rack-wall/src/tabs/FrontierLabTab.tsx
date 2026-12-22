@@ -129,7 +129,7 @@ export default function FrontierLabTab({
         invokeResolver<PrePositioningResponse>('planPrePositioningWave', { hall }),
       ]);
       setPareto(pRes);
-      setSelectedCorner(Math.max(0, (pRes.points ?? []).findIndex((pt) => pt.isDefaultOperatingPoint)));
+      setSelectedCorner(Math.max(0, (pRes.points ?? []).findIndex((pt) => pt.alpha === 1 && pt.beta === 1)));
       setOracle(oRes);
       setPrepos(preRes);
     } catch (err) {
@@ -373,10 +373,10 @@ export default function FrontierLabTab({
               <div class="hs-col hs-rule-top" data-testid="cdu-whatif-result">
                 <div class="hs-row-wrap">
                   <span class="hs-figure hs-text-fault">
-                    {formatCentsPerHr(whatIf.simulation.impactAtRiskCentsHr)} at risk
+                    {formatCentsPerHr(whatIf.simulation.capacityAtRiskRateCentsHr ?? 0)} at risk
                   </span>
                   <span class="hs-chip hs-chip-fault">
-                    {whatIf.simulation.throttlingSlotCount} GPUs throttle within {whatIf.simulation.horizonSec}s
+                    {whatIf.simulation.throttlingSlotsCount ?? 0} GPUs throttle within {whatIf.simulation.horizonSec}s
                   </span>
                   <span class="hs-chip">
                     Earliest throttle:{' '}
@@ -386,7 +386,7 @@ export default function FrontierLabTab({
                   </span>
                   <span class="hs-chip hs-chip-ok">Solved in {whatIf.elapsedMs} ms</span>
                 </div>
-                <span class="hs-note">{whatIf.simulation.impactHeadline}</span>
+                <span class="hs-note">{whatIf.simulation.capacityAtRiskHeadline}</span>
               </div>
             )}
           </div>
@@ -465,12 +465,13 @@ export default function FrontierLabTab({
 
           {pareto && pareto.points.length > 0 && (() => {
             const pts = pareto.points;
+            const segCount = pareto.segments?.length ?? 0;
             const maxCash = Math.max(1, ...pts.map((p) => p.cashCents));
-            const maxScar = Math.max(1, ...pts.map((p) => p.scarcityCents));
+            const maxScar = Math.max(1, ...pts.map((p) => p.scarCents));
             const coords = pts.map((p) => ({
               p,
               x: 34 + (p.cashCents / maxCash) * 420,
-              y: 136 - (p.scarcityCents / maxScar) * 112,
+              y: 136 - (p.scarCents / maxScar) * 112,
             }));
             const poly = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
             const active = pts[Math.min(selectedCorner, pts.length - 1)]!;
@@ -478,7 +479,7 @@ export default function FrontierLabTab({
               <div class="hs-section hs-col" data-testid="frontier-pareto-chart">
                 <div class="hs-row-between">
                   <h3 class="hs-section-title">
-                    Certified lower-convex Pareto frontier ({pts.length} corners, {pareto.segmentCount} segments)
+                    Certified lower-convex Pareto frontier ({pts.length} corners, {segCount} segments)
                   </h3>
                   <span class="hs-chip hs-chip-opt">
                     <StateGlyphSvg kind="VERIFIED_CHECK" size={11} color="currentColor" />
@@ -519,7 +520,7 @@ export default function FrontierLabTab({
                 </div>
                 <div class="hs-note">
                   Selected corner #{active.index + 1}: Cash {formatCents(active.cashCents)} · Scarcity risk{' '}
-                  {formatCents(active.scarcityCents)} · Weight α={active.alpha}, β={active.beta} ·{' '}
+                  {formatCents(active.scarCents)} · Weight α={active.alpha}, β={active.beta} ·{' '}
                   <span class="hs-id">sha8 {active.certSha256.slice(0, 8)}</span> ({active.residualArcsChecked} residual
                   arcs, {active.maxViolation} violations).
                 </div>
@@ -536,68 +537,75 @@ export default function FrontierLabTab({
               <div class="hs-grid-auto">
                 <div>
                   <span class="hs-note">Expected 30d net benefit</span>
-                  <div class="hs-figure hs-text-ok">{formatCents(Math.max(0, oracle.expectedNetSavingsCents))}</div>
+                  <div class="hs-figure hs-text-ok">
+                    {formatCents(Math.max(0, oracle.netExpectedSavingsCents ?? 0))}
+                  </div>
                   <span class="hs-note">
-                    95% CI: {formatCents(oracle.ci95SavingsLoCents)} – {formatCents(oracle.ci95SavingsHiCents)}
+                    95% CI: {formatCents(oracle.netSavingsCi95LoCents ?? 0)} –{' '}
+                    {formatCents(oracle.netSavingsCi95HiCents ?? 0)}
                   </span>
                 </div>
                 <div>
                   <span class="hs-note">Stockout probability (30d)</span>
                   <div class="hs-figure">
-                    {oracle.greedy.stockoutProbabilityPct.toFixed(1)}% →{' '}
-                    {oracle.optimal.stockoutProbabilityPct.toFixed(1)}%
+                    {((oracle.stockoutProbGreedy ?? 0) * 100).toFixed(1)}% →{' '}
+                    {((oracle.stockoutProbOptimal ?? 0) * 100).toFixed(1)}%
                   </div>
                   <span class="hs-note">Common random numbers · {oracle.trials} trials</span>
                 </div>
               </div>
-              <span class="hs-note">{oracle.headline}</span>
+              <span class="hs-note">{oracle.plainHeadline}</span>
             </div>
           )}
 
-          {prepos && (
-            <div class="hs-section hs-col" data-testid="frontier-prepos-result">
-              <div class="hs-row-between">
-                <h3 class="hs-section-title">Proactive inter-cage pre-positioning (X6)</h3>
-                <span class={`hs-chip ${prepos.verification.verified ? 'hs-chip-opt' : 'hs-chip-fault'}`}>
-                  kind: PREPOSITION · {prepos.verification.verified ? 'Verified (0 viol)' : 'Failed'}
-                </span>
-              </div>
-              <span class="hs-note">{prepos.forecastDisclaimer}</span>
-              <div class="hs-row-wrap">
-                <span class="hs-chip">{prepos.plan.totalUnitsMoved} spares to rebalance</span>
-                <span class="hs-chip">Transfer cost: {formatCents(prepos.plan.totalTransferCostCents)}</span>
-                <span class="hs-chip hs-chip-ok">
-                  Expected shortage avoided: {formatCents(prepos.plan.expectedShortageAvoidedCents)}
-                </span>
-              </div>
-              {prepos.plan.actions.length === 0 ? (
-                <span class="hs-note">Current cage spare distribution already balances expected lead-time demand.</span>
-              ) : (
-                <table class="hs-table hs-table-dense">
-                  <thead>
-                    <tr>
-                      <th scope="col">From cage</th>
-                      <th scope="col">To cage</th>
-                      <th scope="col">SKU</th>
-                      <th scope="col" class="hs-num">Qty</th>
-                      <th scope="col" class="hs-num">Transfer cost</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {prepos.plan.actions.map((a, idx) => (
-                      <tr key={idx}>
-                        <td class="hs-id">{a.fromCageId}</td>
-                        <td class="hs-id">{a.toCageId}</td>
-                        <td class="hs-id">{a.sku}</td>
-                        <td class="hs-num">{a.count}</td>
-                        <td class="hs-num">{formatCents(a.transferCostCents)}</td>
+          {prepos && (() => {
+            const transfers = prepos.plan.transfers ?? [];
+            const totalUnitsMoved = transfers.reduce((sum, a) => sum + a.count, 0);
+            return (
+              <div class="hs-section hs-col" data-testid="frontier-prepos-result">
+                <div class="hs-row-between">
+                  <h3 class="hs-section-title">Proactive inter-cage pre-positioning (X6)</h3>
+                  <span class={`hs-chip ${prepos.verification.verified ? 'hs-chip-opt' : 'hs-chip-fault'}`}>
+                    kind: PREPOSITION · {prepos.verification.verified ? 'Verified (0 viol)' : 'Failed'}
+                  </span>
+                </div>
+                <span class="hs-note">{prepos.forecastDisclaimer}</span>
+                <div class="hs-row-wrap">
+                  <span class="hs-chip">{totalUnitsMoved} spares to rebalance</span>
+                  <span class="hs-chip">Transfer cost: {formatCents(prepos.plan.totalTransferCostCents ?? 0)}</span>
+                  <span class="hs-chip hs-chip-ok">
+                    Net expected shortage reduction: {formatCents(prepos.plan.netExpectedSavingsCents ?? 0)}
+                  </span>
+                </div>
+                {transfers.length === 0 ? (
+                  <span class="hs-note">Current cage spare distribution already balances expected lead-time demand.</span>
+                ) : (
+                  <table class="hs-table hs-table-dense">
+                    <thead>
+                      <tr>
+                        <th scope="col">From cage</th>
+                        <th scope="col">To cage</th>
+                        <th scope="col">SKU</th>
+                        <th scope="col" class="hs-num">Qty</th>
+                        <th scope="col" class="hs-num">Transfer cost</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
+                    </thead>
+                    <tbody>
+                      {transfers.map((a, idx) => (
+                        <tr key={idx}>
+                          <td class="hs-id">{a.fromCageId}</td>
+                          <td class="hs-id">{a.toCageId}</td>
+                          <td class="hs-id">{a.sku}</td>
+                          <td class="hs-num">{a.count}</td>
+                          <td class="hs-num">{formatCents(a.transferCostCents)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

@@ -226,14 +226,16 @@ describe('Batch E4 — Frontier UI (X1–X9) & Multi-Surface Forge Modules', () 
           advisoryOnly: true,
           elapsedMs: 4.2,
           simulation: {
+            scenarioLabel: 'CDU failure (C4)',
             targetRows: ['C4'],
             residualFlowFraction: 0.15,
             horizonSec: 600,
-            affectedSlotCount: 512,
-            throttlingSlotCount: 410,
+            totalSlotsEvaluated: 2048,
+            affectedSlotsCount: 512,
+            throttlingSlotsCount: 410,
             earliestThrottleSec: 18.4,
-            impactAtRiskCentsHr: 19_200_000,
-            impactHeadline: '$192,000.00/hr across 2 synchronous training domains',
+            capacityAtRiskRateCentsHr: 19_200_000,
+            capacityAtRiskHeadline: '$192,000.00/hr across 2 synchronous training domains',
             throttlingSlotPaths: ['H1.C4.R25.N01.G00'],
           },
         };
@@ -241,11 +243,16 @@ describe('Batch E4 — Frontier UI (X1–X9) & Multi-Surface Forge Modules', () 
       if (fn === 'computeParetoFrontier') {
         return {
           ok: true,
-          pointCount: 2,
-          segmentCount: 1,
+          mode: 'HARD_STALL',
+          faultCount: 9,
+          solvesExecuted: 3,
+          allCertificatesVerified: true,
           points: [
-            { index: 0, alpha: 1, beta: 0, cash60: 600_000, scarcity60: 3_000_000, totalObj60: 3_600_000, cashCents: 10_000, scarcityCents: 50_000, certSha256: 'a'.repeat(64), verified: true, maxViolation: 0, residualArcsChecked: 812 },
-            { index: 1, alpha: 1, beta: 1, cash60: 660_000, scarcity60: 1_200_000, totalObj60: 1_860_000, cashCents: 11_000, scarcityCents: 20_000, certSha256: 'b'.repeat(64), verified: true, maxViolation: 0, residualArcsChecked: 812, isDefaultOperatingPoint: true },
+            { index: 0, label: 'Min Cash', alpha: 1, beta: 0, cash60: 600_000, scar60: 3_000_000, cashCents: 10_000, scarCents: 50_000, certSha256: 'a'.repeat(64), verified: true, maxViolation: 0, residualArcsChecked: 812 },
+            { index: 1, label: 'Balanced', alpha: 1, beta: 1, cash60: 660_000, scar60: 1_200_000, cashCents: 11_000, scarCents: 20_000, certSha256: 'b'.repeat(64), verified: true, maxViolation: 0, residualArcsChecked: 812 },
+          ],
+          segments: [
+            { fromPointIndex: 0, toPointIndex: 1, alpha: 1, beta: 1, exactNormal: true, certSha256: 'b'.repeat(64), verified: true, maxViolation: 0, residualArcsChecked: 812 },
           ],
         };
       }
@@ -253,16 +260,22 @@ describe('Batch E4 — Frontier UI (X1–X9) & Multi-Surface Forge Modules', () 
         return {
           ok: true,
           isEstimate: true,
+          disclaimer: 'Monte Carlo estimate (95% CI).',
+          seedHex: '0000002a',
           horizonDays: 30,
           trials: 500,
-          seed: 42,
-          optimal: { meanDowntimeCents: 120_000, p95DowntimeCents: 310_000, stockoutProbabilityPct: 9.2 },
-          greedy: { meanDowntimeCents: 4_240_000, p95DowntimeCents: 8_900_000, stockoutProbabilityPct: 58.4 },
-          expectedNetSavingsCents: 4_120_000,
-          ci95SavingsLoCents: 3_500_000,
-          ci95SavingsHiCents: 4_750_000,
-          stockoutRiskReductionPctPts: 49.2,
-          headline: 'Avoids $41,200.00 expected 30d downtime (95% CI).',
+          optimalImmediateCashCents: 11_000,
+          greedyImmediateCashCents: 10_000,
+          immediateCashDeltaCents: 1_000,
+          optimalFuture: { meanCents: 120_000, p10Cents: 0, p50Cents: 100_000, p90Cents: 280_000, ci95LoCents: 100_000, ci95HiCents: 140_000 },
+          greedyFuture: { meanCents: 4_240_000, p10Cents: 1_000_000, p50Cents: 4_000_000, p90Cents: 8_500_000, ci95LoCents: 3_600_000, ci95HiCents: 4_880_000 },
+          netExpectedSavingsCents: 4_120_000,
+          netSavingsCi95LoCents: 3_500_000,
+          netSavingsCi95HiCents: 4_750_000,
+          stockoutProbGreedy: 0.584,
+          stockoutProbOptimal: 0.092,
+          probOptimalBeatsGreedy: 0.94,
+          plainHeadline: 'Avoids $41,200.00 expected 30d downtime (95% CI).',
         };
       }
       if (fn === 'planPrePositioningWave') {
@@ -272,11 +285,12 @@ describe('Batch E4 — Frontier UI (X1–X9) & Multi-Surface Forge Modules', () 
           thermalHazardBoostedCages: ['SPC-C'],
           verification: { verified: true, kind: 'PREPOSITION', maxViolation: 0, residualArcsChecked: 320, certSha256: 'c'.repeat(64) },
           plan: {
-            totalUnitsMoved: 3,
+            transfers: [{ fromCageId: 'SPC-A', toCageId: 'SPC-C', sku: 'H200-SXM5-141G', count: 3, serials: ['S1', 'S2', 'S3'], transferCostCents: 75_000 }],
+            statusQuoObj60: 25_200_000,
+            optimalObj60: 4_500_000,
             totalTransferCostCents: 75_000,
-            expectedShortageAvoidedCents: 420_000,
-            netExpectedBenefitCents: 345_000,
-            actions: [{ fromCageId: 'SPC-A', toCageId: 'SPC-C', sku: 'H200-SXM5-141G', count: 3, serials: ['S1', 'S2', 'S3'], transferCostCents: 75_000 }],
+            netExpectedSavingsCents: 345_000,
+            summaryHeadline: 'Move 3 spares across cages to save $3,450.00 expected shortage risk.',
           },
         };
       }
@@ -367,15 +381,26 @@ describe('Batch E4 — Frontier UI (X1–X9) & Multi-Surface Forge Modules', () 
     // 1. X2 Thermal Twin + CDU failure what-if
     await waitFor(() => expect(view.getByTestId('frontier-thermal-panel').textContent).toContain('2040 unknown'));
     fireEvent.click(view.getByTestId('btn-run-cdu-whatif'));
-    await waitFor(() => expect(view.getByTestId('cdu-whatif-result').textContent).toContain('4.2 ms'));
+    await waitFor(() => {
+      const txt = view.getByTestId('cdu-whatif-result').textContent ?? '';
+      expect(txt).toContain('$192,000.00/hr at risk');
+      expect(txt).toContain('410 GPUs throttle');
+      expect(txt).not.toContain('NaN');
+      expect(txt).toContain('4.2 ms');
+    });
 
     // 2. X5 Pareto + Counterfactual Oracle + X6 Pre-Positioning
     fireEvent.click(view.getByTestId('frontier-tab-pareto_prepos'));
     fireEvent.click(view.getByTestId('btn-run-pareto-prepos'));
     await waitFor(() => {
       expect(view.getByTestId('frontier-pareto-chart')).toBeTruthy();
-      expect(view.getByTestId('frontier-oracle-result').textContent).toContain('Estimate · 95% CI');
-      expect(view.getByTestId('frontier-prepos-result').textContent).toContain('kind: PREPOSITION');
+      const oracleTxt = view.getByTestId('frontier-oracle-result').textContent ?? '';
+      expect(oracleTxt).toContain('Estimate · 95% CI');
+      expect(oracleTxt).toContain('58.4% → 9.2%');
+      expect(oracleTxt).not.toContain('NaN');
+      const preposTxt = view.getByTestId('frontier-prepos-result').textContent ?? '';
+      expect(preposTxt).toContain('kind: PREPOSITION');
+      expect(preposTxt).toContain('3 spares to rebalance');
     });
 
     // 3. X7 10-Attack Tamper Theater

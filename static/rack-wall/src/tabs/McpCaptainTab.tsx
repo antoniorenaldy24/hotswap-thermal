@@ -694,11 +694,11 @@ export default function McpCaptainTab({
           )}
         </div>
 
-        {/* SECONDARY PANE: 9-TOOL MCP CONSOLE (`2fr`, `min-block-size: 260px`, `T-UX-20..21`) */}
+        {/* SECONDARY PANE: 17-TOOL MCP CONSOLE (`2fr`, `T-UX-20..21`) */}
         <div class="hs-mcp-pane">
           <div class="hs-mcp-console-box" data-testid="mcp-console-panel">
             <div class="hs-row-between hs-row-wrap">
-              <h2 class="hs-section-title">MCP console (9 tools)</h2>
+              <h2 class="hs-section-title">MCP console ({MCP_TOOL_NAMES.length} tools)</h2>
               <span
                 class={`hs-chip ${validation.valid ? 'hs-chip-ok' : 'hs-chip-fault'}`}
                 data-testid="mcp-schema-status"

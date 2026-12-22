@@ -51,38 +51,49 @@ export function verifyDualCertificateInBrowser(
 
   const reqId = nextRequestId++;
   return new Promise<WorkerVerifyResult>((resolve, reject) => {
-    const onMessage = (ev: MessageEvent<VerifyWorkerResponse>) => {
-      const data = ev.data;
-      if (!data || data.id !== reqId) return;
-      if (data.type === 'PROGRESS') {
-        onProgress?.(data.progress);
-      } else if (data.type === 'DONE') {
-        cleanup();
-        resolve({ report: data.report, elapsedMs: data.elapsedMs, ranInWorker: true });
-      } else if (data.type === 'ERROR') {
-        cleanup();
-        reject(new Error(data.message));
-      }
-    };
-    const onError = (err: ErrorEvent) => {
+    let settled = false;
+    const runFallback = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      // Terminate & reset broken worker instance cleanly before falling back to same pure core (`M9`)
       try {
         worker.terminate();
       } catch {
         // ignore termination error
       }
       if (sharedWorker === worker) sharedWorker = null;
-      const t0 = performance.now();
+      const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const report = verifyCertificateDetailed(cert, onProgress);
+      const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
       resolve({
         report,
-        elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+        elapsedMs: Math.max(1, Math.round(t1 - t0)),
         ranInWorker: false,
       });
+    };
+    const watchdog = setTimeout(runFallback, 1500);
+
+    const onMessage = (ev: MessageEvent<VerifyWorkerResponse>) => {
+      const data = ev.data;
+      if (!data || data.id !== reqId || settled) return;
+      if (data.type === 'PROGRESS') {
+        onProgress?.(data.progress);
+      } else if (data.type === 'DONE') {
+        settled = true;
+        cleanup();
+        resolve({ report: data.report, elapsedMs: data.elapsedMs, ranInWorker: true });
+      } else if (data.type === 'ERROR') {
+        settled = true;
+        cleanup();
+        reject(new Error(data.message));
+      }
+    };
+    const onError = (err: ErrorEvent) => {
       void err;
+      runFallback();
     };
     const cleanup = () => {
+      clearTimeout(watchdog);
       worker.removeEventListener('message', onMessage);
       worker.removeEventListener('error', onError);
     };

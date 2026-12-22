@@ -65,7 +65,7 @@ export function SolvePlanDrawer({
       ]);
       setPareto(pRes);
       setOracle(oRes);
-      const defIdx = Math.max(0, (pRes.points ?? []).findIndex((pt) => pt.isDefaultOperatingPoint));
+      const defIdx = Math.max(0, (pRes.points ?? []).findIndex((pt) => pt.alpha === 1 && pt.beta === 1));
       setSelectedCornerIdx(defIdx);
     } catch (err) {
       setFrontierErr(err instanceof Error ? err.message : String(err));
@@ -208,24 +208,24 @@ export function SolvePlanDrawer({
             <div class="hs-col-tight hs-mt-1" data-testid="drawer-counterfactual-readout">
               <div class="hs-row-between">
                 <span class="hs-label hs-text-ok">
-                  Expected 30d benefit: {formatCents(Math.max(0, oracle.expectedNetSavingsCents))}
+                  Expected 30d benefit: {formatCents(Math.max(0, oracle.netExpectedSavingsCents ?? 0))}
                 </span>
                 <span class="hs-chip">Estimate · 95% CI</span>
               </div>
               <span class="hs-note">
-                Stockout risk: {oracle.greedy.stockoutProbabilityPct.toFixed(1)}% (greedy) →{' '}
-                {oracle.optimal.stockoutProbabilityPct.toFixed(1)}% (certified) · {oracle.trials} CRN trials.
+                Stockout risk: {((oracle.stockoutProbGreedy ?? 0) * 100).toFixed(1)}% (greedy) →{' '}
+                {((oracle.stockoutProbOptimal ?? 0) * 100).toFixed(1)}% (certified) · {oracle.trials} CRN trials.
               </span>
             </div>
           )}
           {pareto && pareto.points.length > 0 && (() => {
             const pts = pareto.points;
             const maxCash = Math.max(1, ...pts.map((p) => p.cashCents));
-            const maxScar = Math.max(1, ...pts.map((p) => p.scarcityCents));
+            const maxScar = Math.max(1, ...pts.map((p) => p.scarCents));
             const coords = pts.map((p) => ({
               p,
               x: 22 + (p.cashCents / maxCash) * 236,
-              y: 88 - (p.scarcityCents / maxScar) * 72,
+              y: 88 - (p.scarCents / maxScar) * 72,
             }));
             const poly = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
             const activePt = pts[Math.min(selectedCornerIdx, pts.length - 1)]!;
@@ -253,7 +253,7 @@ export function SolvePlanDrawer({
                 </svg>
                 <div class="hs-note">
                   Corner #{activePt.index + 1}/{pts.length}: Cash {formatCents(activePt.cashCents)} · Risk{' '}
-                  {formatCents(activePt.scarcityCents)} ·{' '}
+                  {formatCents(activePt.scarCents)} ·{' '}
                   <span class="hs-cert-accent">
                     {activePt.verified ? `certified (${activePt.maxViolation} viol)` : 'unverified'}
                   </span>

@@ -104,8 +104,9 @@ export async function resolveProofCard(
     const vRes = verifyDualCertificate(cert);
 
     // I-DOSSIER-1: Check whether a newer wave has superseded this wave on any of its slots
-    const newer = await db.query<{ wave_id: string }>(
-      "SELECT DISTINCT a2.wave_id FROM swap_assignment a1 JOIN swap_assignment a2 ON a2.slot_path = a1.slot_path JOIN swap_wave w2 ON w2.wave_id = a2.wave_id WHERE a1.wave_id = ? AND a2.wave_id <> ? AND w2.created_at > ? AND w2.status IN ('PLANNED', 'COMMITTING', 'ACTIVE', 'VERIFIED', 'CLOSED') ORDER BY w2.created_at DESC LIMIT 1",
+    // Include `w2.created_at` in SELECT DISTINCT list for strict MySQL/TiDB ONLY_FULL_GROUP_BY (errno 3065)
+    const newer = await db.query<{ wave_id: string; created_at: number }>(
+      "SELECT DISTINCT a2.wave_id, w2.created_at FROM swap_assignment a1 JOIN swap_assignment a2 ON a2.slot_path = a1.slot_path JOIN swap_wave w2 ON w2.wave_id = a2.wave_id WHERE a1.wave_id = ? AND a2.wave_id <> ? AND w2.created_at > ? AND w2.status IN ('PLANNED', 'COMMITTING', 'ACTIVE', 'VERIFIED', 'CLOSED') ORDER BY w2.created_at DESC LIMIT 1",
       [params.waveId, params.waveId, Number(wave.created_at)],
     );
     const supersededByWaveId = newer[0]?.wave_id ? String(newer[0].wave_id) : null;

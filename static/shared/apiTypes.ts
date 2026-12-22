@@ -487,66 +487,98 @@ export interface CduWhatIfResponse {
   advisoryOnly: true;
   elapsedMs: number;
   simulation: {
+    scenarioLabel?: string;
     targetRows: string[];
     residualFlowFraction: number;
     horizonSec: number;
-    affectedSlotCount: number;
-    throttlingSlotCount: number;
+    totalSlotsEvaluated?: number;
+    affectedSlotsCount: number;
+    throttlingSlotsCount: number;
     earliestThrottleSec: number | null;
-    impactAtRiskCentsHr: number;
-    impactHeadline: string;
+    medianThrottleSec?: number | null;
+    capacityAtRiskRateCentsHr: number;
+    capacityAtRiskHeadline: string;
     throttlingSlotPaths: string[];
   };
 }
 
 export interface ParetoCornerPoint {
   index: number;
+  label?: string;
   alpha: number;
   beta: number;
   cash60: number;
-  scarcity60: number;
-  totalObj60: number;
+  scar60: number;
   cashCents: number;
-  scarcityCents: number;
+  scarCents: number;
+  expediteCount?: number;
+  planDigest?: string;
   certSha256: string;
   verified: boolean;
   maxViolation: number;
   residualArcsChecked: number;
-  isDefaultOperatingPoint?: boolean;
 }
 
 export interface ParetoFrontierResponse {
   ok: boolean;
-  pointCount: number;
-  segmentCount: number;
-  solverMs?: number;
+  mode?: SpareCapMode;
+  faultCount?: number;
+  solvesExecuted?: number;
+  allCertificatesVerified?: boolean;
+  completenessCaveat?: string;
   points: ParetoCornerPoint[];
-  allVerified?: boolean;
+  segments: Array<{
+    fromPointIndex: number;
+    toPointIndex: number;
+    alpha: number;
+    beta: number;
+    exactNormal: boolean;
+    certSha256: string;
+    verified: boolean;
+    maxViolation: number;
+    residualArcsChecked: number;
+  }>;
   proof?: Record<string, unknown>;
 }
 
 export interface CounterfactualOracleResponse {
   ok: boolean;
+  planDigest?: string;
+  mode?: SpareCapMode;
   isEstimate: true;
-  estimateDisclaimer?: string;
+  disclaimer: string;
+  seedHex: string;
   horizonDays: number;
   trials: number;
-  seed: number;
-  optimal: {
-    meanDowntimeCents: number;
-    p95DowntimeCents: number;
-    stockoutProbabilityPct: number;
+  optimalImmediateCashCents: number;
+  greedyImmediateCashCents: number;
+  immediateCashDeltaCents: number;
+  optimalFuture: {
+    meanCents: number;
+    p10Cents: number;
+    p50Cents: number;
+    p90Cents: number;
+    ci95LoCents: number;
+    ci95HiCents: number;
   };
-  greedy: {
-    meanDowntimeCents: number;
-    p95DowntimeCents: number;
-    stockoutProbabilityPct: number;
+  greedyFuture: {
+    meanCents: number;
+    p10Cents: number;
+    p50Cents: number;
+    p90Cents: number;
+    ci95LoCents: number;
+    ci95HiCents: number;
   };
-  expectedNetSavingsCents: number;
-  ci95SavingsLoCents: number;
-  ci95SavingsHiCents: number;
-  stockoutRiskReductionPctPts: number;
-  headline: string;
+  netExpectedSavingsCents: number;
+  netSavingsCi95LoCents: number;
+  netSavingsCi95HiCents: number;
+  /** Fraction in [0, 1] */
+  stockoutProbGreedy: number;
+  /** Fraction in [0, 1] */
+  stockoutProbOptimal: number;
+  probOptimalBeatsGreedy: number;
+  plainHeadline: string;
+  proof?: Record<string, unknown>;
 }
 
 export interface PrePositioningResponse {
@@ -561,11 +593,7 @@ export interface PrePositioningResponse {
     certSha256: string;
   };
   plan: {
-    totalUnitsMoved: number;
-    totalTransferCostCents: number;
-    expectedShortageAvoidedCents: number;
-    netExpectedBenefitCents: number;
-    actions: Array<{
+    transfers: Array<{
       fromCageId: string;
       toCageId: string;
       sku: string;
@@ -573,6 +601,11 @@ export interface PrePositioningResponse {
       serials: string[];
       transferCostCents: number;
     }>;
+    statusQuoObj60: number;
+    optimalObj60: number;
+    netExpectedSavingsCents: number;
+    totalTransferCostCents: number;
+    summaryHeadline: string;
   };
 }
 
