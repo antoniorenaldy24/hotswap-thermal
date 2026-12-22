@@ -1,5 +1,5 @@
-# HOTSWAP-THERMAL — Production manifest.yml v2.0 (SSOT 01 §2.6)
-# Counts: 9 actions, 9 on rovo:mcp, 5 on rovo:agent, 18 functions, 6 scopes, 2 static webtriggers.
+# HOTSWAP-THERMAL — Production manifest.yml v2.2 (SSOT 01 §2.6 + X8 Proof-Carrying MCP)
+# Counts: 17 actions, 17 on rovo:mcp, 5 on rovo:agent, 26 functions, 6 scopes, 2 static webtriggers.
 # Verified by tools/check-manifest.ts AND Atlassian `forge lint` (S0-G01).
 
 modules:
@@ -52,6 +52,9 @@ modules:
       entityType: issue
       propertyKey: hotswap_dcim
       values:
+        - path: waveId
+          type: string
+          searchAlias: hotswapWaveId
         - path: ackState
           type: string
           searchAlias: hotswapAck
@@ -175,6 +178,11 @@ modules:
           type: string
           required: false
           description: <=64 chars
+        approvalId:
+          title: Human Approval ULID
+          type: string
+          required: false
+          description: Optional approved Two-Person Rule hold ID (without one, MCP/Rovo calls create a soft HOLD)
     - key: reserve-spare
       name: Reserve Optimal Spare
       function: mcp-reserve-spare
@@ -198,6 +206,11 @@ modules:
           type: string
           required: true
           description: From plan-wave(waveId, slotPath)
+        approvalId:
+          title: Human Approval ULID
+          type: string
+          required: false
+          description: Approved Two-Person Rule hold ID for external MCP/Rovo calls
     - key: where-is-serial
       name: Trace GPU Serial Custody & Lineage
       function: mcp-where-is-serial
@@ -261,6 +274,184 @@ modules:
           type: string
           required: false
           description: Overrides sinceSeq for multi-cage paging
+    - key: request-dispatch
+      name: Request Human-Approved Dispatch Hold
+      function: mcp-request-dispatch
+      actionVerb: CREATE
+      description: Place a time-limited soft HOLD on a certified swap wave and open a
+        Two-Person human approval request before any physical GPU is reserved.
+      inputs:
+        waveId:
+          title: Wave ULID
+          type: string
+          required: true
+          description: Target wave ULID from plan-wave
+        planDigest:
+          title: Plan Digest
+          type: string
+          required: true
+          description: SHA-256 plan digest from plan-wave
+        slotPath:
+          title: Retry Slot Path
+          type: string
+          required: false
+          description: Optional slot path for an ACTIVE wave retry hold
+        holdMinutes:
+          title: Hold TTL (minutes)
+          type: integer
+          required: false
+          description: Soft hold duration (5-1440 min, default 30)
+        idempotencyKey:
+          title: Idempotency Key
+          type: string
+          required: false
+          description: <=64 chars
+    - key: explain-plan
+      name: Explain Plan Dual Shadow Procurement Advice
+      function: mcp-explain-plan
+      actionVerb: GET
+      description: Extract LP dual shadow values and discrete +1-spare marginal savings
+        per (cage, SKU) pool from a certified wave plan.
+      inputs:
+        waveId:
+          title: Wave ULID
+          type: string
+          required: true
+          description: Wave ULID to analyze
+        topN:
+          title: Top N Pools
+          type: integer
+          required: false
+          description: Max procurement recommendations to return (1-20)
+    - key: pareto-frontier
+      name: Compute Certified Pareto Frontier
+      function: mcp-pareto-frontier
+      actionVerb: GET
+      description: Solve the complete lower-convex cash-vs-risk Pareto frontier via NISE
+        with exact-integer dual certificates for every corner point and segment.
+      inputs:
+        scopePath:
+          title: Topology Prefix
+          type: string
+          required: false
+          description: e.g. H1.C2 or H1.C2.R12
+        spareCapMode:
+          title: Spare Capacity Mode
+          type: string
+          required: false
+          description: HARD_STALL (default) | CHECKPOINT_RESTART
+        maxPoints:
+          title: Max Frontier Points
+          type: integer
+          required: false
+          description: Upper bound on Pareto corner points (2-16)
+    - key: simulate-counterfactual
+      name: Simulate 30-Day Counterfactual Dollar Risk
+      function: mcp-sim-counterfactual
+      actionVerb: GET
+      description: Deterministic Negative-Binomial Common Random Numbers Monte Carlo
+        oracle comparing Optimal vs Greedy 30-day realized downtime and stockout risk
+        (labeled isEstimate=true).
+      inputs:
+        waveId:
+          title: Wave ULID
+          type: string
+          required: false
+          description: Optional existing wave to evaluate
+        scopePath:
+          title: Topology Prefix
+          type: string
+          required: false
+          description: Optional scope when waveId omitted
+        spareCapMode:
+          title: Spare Capacity Mode
+          type: string
+          required: false
+          description: HARD_STALL (default) | CHECKPOINT_RESTART
+        trials:
+          title: Monte Carlo Trials
+          type: integer
+          required: false
+          description: Number of CRN trials (100-5000, default 1000)
+        horizonDays:
+          title: Horizon Days
+          type: integer
+          required: false
+          description: Forecast window in days (7-90, default 30)
+    - key: prove-serial
+      name: Generate Merkle Selective Disclosure Proof
+      function: mcp-prove-serial
+      actionVerb: GET
+      description: Generate selective disclosure Merkle inclusion proofs for one GPU
+        serial against its cage EPOCH seal or signed head without revealing unrelated
+        serials.
+      inputs:
+        serial:
+          title: GPU Serial
+          type: string
+          required: true
+          description: Target GPU serial
+        cageId:
+          title: Cage Id
+          type: string
+          required: false
+          description: Optional cage shard override
+        sealId:
+          title: EPOCH Seal ULID
+          type: string
+          required: false
+          description: Optional explicit EPOCH seal ULID
+    - key: verify-receipt
+      name: Verify Signed Agent Call Receipt
+      function: mcp-verify-receipt
+      actionVerb: GET
+      description: Recompute and verify an Ed25519-signed HOTSWAP-AGENT-RECEIPT-v1
+        record and its hash-chain link in agent_call_ledger.
+      inputs:
+        receiptId:
+          title: Receipt or Request ULID
+          type: string
+          required: true
+          description: receiptId or requestId from any MCP envelope
+    - key: thermal-whatif
+      name: Simulate CDU Thermal Failure What-If
+      function: mcp-thermal-whatif
+      actionVerb: GET
+      description: Closed-form RC thermal physics simulation of a CDU pump failure
+        returning time-to-throttle and $/hr compute capacity at risk (advisory only).
+      inputs:
+        cduId:
+          title: CDU Identifier
+          type: string
+          required: false
+          description: e.g. CDU-4
+        rowCode:
+          title: Row Code
+          type: string
+          required: false
+          description: e.g. C4
+        ambientC:
+          title: Supply Coolant Temp (C)
+          type: number
+          required: false
+          description: Supply/ambient temperature override (10-50 C)
+        horizonSec:
+          title: Horizon Seconds
+          type: integer
+          required: false
+          description: Simulation window (5-600 s, default 600)
+    - key: get-runbook
+      name: Read Deterministic SRE Runbook
+      function: mcp-get-runbook
+      actionVerb: GET
+      description: Read-only hotswap:// URI runbook lookup (honest MCP Resource
+        emulation on Forge rovo:mcp).
+      inputs:
+        uri:
+          title: Runbook URI
+          type: string
+          required: true
+          description: e.g. hotswap://runbooks/index or hotswap://runbooks/certified-swap
 
   rovo:mcp:
     - key: hotswap-thermal-mcp
@@ -275,6 +466,14 @@ modules:
         - lot-health
         - verify-certificate
         - netbox-changeset
+        - request-dispatch
+        - explain-plan
+        - pareto-frontier
+        - simulate-counterfactual
+        - prove-serial
+        - verify-receipt
+        - thermal-whatif
+        - get-runbook
 
   rovo:agent:
     - key: cage-captain-agent
@@ -389,6 +588,22 @@ modules:
       handler: mcp/handlers.verifyCertificate
     - key: mcp-netbox-changeset
       handler: mcp/handlers.netboxChangeset
+    - key: mcp-request-dispatch
+      handler: mcp/handlers.requestDispatch
+    - key: mcp-explain-plan
+      handler: mcp/handlers.explainPlan
+    - key: mcp-pareto-frontier
+      handler: mcp/handlers.paretoFrontier
+    - key: mcp-sim-counterfactual
+      handler: mcp/handlers.simulateCounterfactual
+    - key: mcp-prove-serial
+      handler: mcp/handlers.proveSerial
+    - key: mcp-verify-receipt
+      handler: mcp/handlers.verifyReceipt
+    - key: mcp-thermal-whatif
+      handler: mcp/handlers.thermalWhatIf
+    - key: mcp-get-runbook
+      handler: mcp/handlers.getRunbook
     - key: wt-telemetry-ingest
       handler: triggers/webtrigger.ingestTelemetry
     - key: wt-netbox-ack

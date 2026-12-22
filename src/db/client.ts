@@ -130,6 +130,9 @@ function hasDupMarkerInUnknown(value: unknown, depth = 0): boolean {
 
 export function isDuplicateKeyError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
+  if (err instanceof HotswapError) {
+    if (err.details?.duplicateKey === true || err.details?.errno === 1062) return true;
+  }
   if (err instanceof ForgeSQLAPIError) {
     if (hasDupMarkerInUnknown(err.message) || hasDupMarkerInUnknown(err.context)) {
       return true;
@@ -141,6 +144,60 @@ export function isDuplicateKeyError(err: unknown): boolean {
   if ('errno' in err && (err as { errno?: unknown }).errno === 1062) return true;
   if ('context' in err && hasDupMarkerInUnknown((err as { context?: unknown }).context)) return true;
   return false;
+}
+
+/**
+ * Detects TiDB / MySQL retryable concurrency conflicts (`ARM-11` / `AB-13`):
+ * - `9007`: TiDB Write conflict (optimistic/pessimistic txn conflict)
+ * - `1213`: Deadlock found when trying to get lock
+ * - `1205`: Lock wait timeout exceeded
+ * - `8002` / `8028`: TiDB retryable transaction / schema change conflict
+ */
+export function isRetryableTidbConflictError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const checkRec = (v: unknown, depth = 0): boolean => {
+    if (depth > 4 || v === null || v === undefined) return false;
+    if (typeof v === 'number') return v === 9007 || v === 1213 || v === 1205 || v === 8002 || v === 8028;
+    if (typeof v === 'string') {
+      const low = v.toLowerCase();
+      return (
+        low.includes('write conflict') ||
+        low.includes('deadlock found') ||
+        low.includes('lock wait timeout') ||
+        low.includes('try again later') ||
+        low.includes('er_lock_deadlock') ||
+        low.includes('er_lock_wait_timeout') ||
+        /\berrno[:=\s]+(?:9007|1213|1205|8002|8028)\b/.test(low) ||
+        /\berror\s+(?:9007|1213|1205|8002|8028)\b/.test(low)
+      );
+    }
+    if (typeof v === 'object') {
+      const rec = v as Record<string, unknown>;
+      if (
+        rec.errno === 9007 ||
+        rec.errno === 1213 ||
+        rec.errno === 1205 ||
+        rec.errno === 8002 ||
+        rec.errno === 8028 ||
+        rec.code === 'ER_LOCK_DEADLOCK' ||
+        rec.code === 'ER_LOCK_WAIT_TIMEOUT' ||
+        rec.code === '9007' ||
+        rec.code === '1213' ||
+        rec.code === '1205'
+      ) {
+        return true;
+      }
+      for (const k of Object.keys(rec)) {
+        if (checkRec(rec[k], depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+  if (err instanceof ForgeSQLAPIError) {
+    if (checkRec(err.message) || checkRec(err.context)) return true;
+  }
+  if (err instanceof Error && checkRec(err.message)) return true;
+  return checkRec(err);
 }
 
 function extractForgeSqlDetail(err: ForgeSQLAPIError): string {
@@ -169,6 +226,21 @@ function extractForgeSqlDetail(err: ForgeSQLAPIError): string {
  */
 export function mapSqlError(err: unknown): HotswapError {
   if (err instanceof HotswapError) return err;
+
+  if (isRetryableTidbConflictError(err)) {
+    const detail = err instanceof ForgeSQLAPIError ? extractForgeSqlDetail(err) : err instanceof Error ? err.message : String(err);
+    return new HotswapError('E_CONFLICT_BUSY', `TiDB concurrent write/lock conflict (retryable): ${detail}`, {
+      tidbConflict: true,
+    });
+  }
+
+  if (isDuplicateKeyError(err)) {
+    const detail = err instanceof ForgeSQLAPIError ? extractForgeSqlDetail(err) : err instanceof Error ? err.message : String(err);
+    return new HotswapError('E_CONFLICT_BUSY', `Duplicate key conflict (retryable): ${detail}`, {
+      duplicateKey: true,
+      errno: 1062,
+    });
+  }
 
   if (err instanceof ForgeSQLAPIError) {
     const status = err.responseDetails?.status;
@@ -329,10 +401,6 @@ export class DbClient {
       this.onAfterStatement?.({ kind: 'DML', sql: statement, ms });
       return res;
     } catch (err) {
-      if (isDuplicateKeyError(err)) {
-        // Re-throw raw duplicate key wrapped with marker so P-APPEND A4 straggler retry can catch cleanly
-        throw err;
-      }
       throw mapSqlError(err);
     }
   }

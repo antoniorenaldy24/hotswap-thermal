@@ -50,6 +50,7 @@ function makeFakeJira(opts: {
   participantAddStatus?: number;
 }) {
   const calls: Array<{ url: string; method: string; body?: string }> = [];
+  let issueSeq = 0;
   const handler = async (pathWithQuery: { value?: string } | unknown, init?: { method?: string; body?: string }) => {
     const url =
       typeof pathWithQuery === 'object' && pathWithQuery !== null && 'value' in pathWithQuery
@@ -97,11 +98,12 @@ function makeFakeJira(opts: {
     if (url.endsWith('/rest/servicedeskapi/request') && method === 'POST') {
       const status = opts.jsmCreateStatus ?? 201;
       if (status >= 200 && status < 300) {
+        const key = opts.jsmIssueKey ?? `OPS-${701 + issueSeq++}`;
         return {
           ok: true,
           status,
-          json: async () => ({ issueKey: opts.jsmIssueKey ?? 'OPS-701' }),
-          text: async () => JSON.stringify({ issueKey: opts.jsmIssueKey ?? 'OPS-701' }),
+          json: async () => ({ issueKey: key }),
+          text: async () => JSON.stringify({ issueKey: key }),
         };
       }
       return { ok: false, status, json: async () => ({}), text: async () => 'forbidden' };
@@ -403,22 +405,80 @@ describe('WP-08: MCP 9-Tool Handlers, Stage-A/B Authz, P-IDEMP & Console Parity'
     expect(resvPlanned.ok).toBe(false);
     if (!resvPlanned.ok) expect(resvPlanned.error.code).toBe('E_WAVE_NOT_ACTIVE');
 
-    const committed = await commitWave(
+    // 7. External MCP `commit-wave` enforces Two-Person Rule (soft HOLD -> human approval -> ACTIVE),
+    //    plus Console direct commit + P-IDEMP replay
+    const mcpHold = await commitWave(
       { waveId: fullPlan.waveId, planDigest: fullPlan.planDigest, idempotencyKey: 'cw-1' },
       baseDeps(jiraFull.asUser),
     );
-    expect(committed.ok).toBe(true);
-    if (committed.ok) {
-      expect(committed.data.status).toBe('ACTIVE');
-      expect(committed.data.jiraIssueKey).toBe('OPS-701');
+    expect(mcpHold.ok).toBe(true);
+    let approvalId = '';
+    if (mcpHold.ok) {
+      expect('mode' in mcpHold.data && mcpHold.data.mode).toBe('HOLD_PENDING_APPROVAL');
+      expect(mcpHold.receipt?.domain).toBe('HOTSWAP-AGENT-RECEIPT-v1');
+      expect(mcpHold.receipt?.verdict).toBe('HOLD_CREATED');
+      if ('approvalId' in mcpHold.data) approvalId = mcpHold.data.approvalId;
+    }
+    expect(approvalId.length).toBe(26);
+
+    // Idempotent replay of MCP hold request returns identical approvalId
+    const mcpHoldReplay = await commitWave(
+      { waveId: fullPlan.waveId, planDigest: fullPlan.planDigest, idempotencyKey: 'cw-1' },
+      baseDeps(jiraFull.asUser),
+    );
+    expect(mcpHoldReplay.ok).toBe(true);
+    if (mcpHoldReplay.ok && 'approvalId' in mcpHoldReplay.data) {
+      expect(mcpHoldReplay.data.approvalId).toBe(approvalId);
+      expect(mcpHoldReplay.data.replayed).toBe(true);
     }
 
-    const committedReplay = await commitWave(
-      { waveId: fullPlan.waveId, planDigest: fullPlan.planDigest, idempotencyKey: 'cw-1' },
-      baseDeps(jiraFull.asUser),
+    // Distinct human cage captain approves via main resolver -> converts HOLD -> RESERVED + ACTIVE!
+    const jiraApprover = makeFakeJira({
+      accountId: 'aaid-human-approver',
+      opsBrowse: true,
+      opsEdit: true,
+      permittedBrowseProjects: ['OPS', 'SEC'],
+      permittedEditProjects: ['OPS', 'SEC'],
+      jsmIssueKey: 'OPS-701',
+    });
+    const approverMain = createMainResolverHandlers({
+      db,
+      jiraAsUser: jiraApprover.asUser,
+      jiraAsApp: jiraApprover.asApp,
+      kvs,
+      signer,
+      realtime,
+      prng,
+      nowMs: () => now,
+    });
+    const approved = await approverMain.approveDispatchHold({
+      payload: { approvalId, reason: 'Cage captain verified dual cert' },
+    });
+    expect(approved.ok).toBe(true);
+    expect(approved.status).toBe('APPROVED');
+    expect(approved.commitResult?.status).toBe('ACTIVE');
+    expect(approved.commitResult?.jiraIssueKey).toBe('OPS-701');
+
+    // Fault one healthy slot so a fresh wave can verify direct CONSOLE commit + P-IDEMP replay
+    await db.execute(
+      "UPDATE topo_slot SET slot_state = 'FAULTED', updated_at = ? WHERE slot_path = (SELECT slot_path FROM topo_slot WHERE slot_state = 'HEALTHY' AND claim_wave_id IS NULL LIMIT 1)",
+      [now + 5],
     );
-    expect(committedReplay.ok).toBe(true);
-    if (committedReplay.ok) expect(committedReplay.replayed).toBe(true);
+    const consoleReplayWave = await planSwapWave(
+      { db, realtime, prng },
+      { createdBy: 'aaid-full', nowDbMs: now + 10 },
+    );
+    const consoleCommit1 = await commitWave(
+      { waveId: consoleReplayWave.waveId, planDigest: consoleReplayWave.planDigest, idempotencyKey: 'cw-console-1' },
+      { ...baseDeps(jiraFull.asUser), source: 'CONSOLE' },
+    );
+    expect(consoleCommit1.ok).toBe(true);
+    const consoleCommit2 = await commitWave(
+      { waveId: consoleReplayWave.waveId, planDigest: consoleReplayWave.planDigest, idempotencyKey: 'cw-console-1' },
+      { ...baseDeps(jiraFull.asUser), source: 'CONSOLE' },
+    );
+    expect(consoleCommit2.ok).toBe(true);
+    if (consoleCommit2.ok) expect(consoleCommit2.replayed).toBe(true);
 
     // 8. `netbox-changeset`: Stage-B omits restricted cage SPC-A
     const nbRestricted = await netboxChangeset({ sinceSeq: 0 }, baseDeps(jiraRestricted.asUser));
@@ -428,8 +488,8 @@ describe('WP-08: MCP 9-Tool Handlers, Stage-A/B Authz, P-IDEMP & Console Parity'
       expect(nbRestricted.data.details?.filteredCages).toContain('SPC-A');
     }
 
-    // Verify all 9 handlers are wired in MCP_HANDLER_MAP
-    expect(Object.keys(MCP_HANDLER_MAP)).toHaveLength(9);
+    // Verify all 17 handlers (9 core + 8 X8 frontier tools) are wired in MCP_HANDLER_MAP
+    expect(Object.keys(MCP_HANDLER_MAP)).toHaveLength(17);
   });
 
   it('T-SEC-21: SYNC_PORTAL_PARTICIPANTS ignores attacker-supplied accountIds and falls back on 4xx', async () => {

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "atlassian-rovo-mcp": {
+      "type": "sse",
+      "url": "https://mcp.atlassian.com/v1/sse",
+      "description": "Atlassian Rovo MCP Server exposing Jira JQL tools + HOTSWAP-THERMAL's 17 proof-carrying Forge MCP actions (zero app egress; OAuth runs on client)."
+    }
+  }
+}

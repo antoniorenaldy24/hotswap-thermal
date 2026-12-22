@@ -616,7 +616,7 @@ describe('WP-12 Sheet 5/5 — McpCaptainTab (Capability Banner, 9-Tool Jitless Z
     );
 
     const toolSelect = getByTestId('mcp-tool-select') as HTMLSelectElement;
-    expect(toolSelect.options.length).toBe(9);
+    expect(toolSelect.options.length).toBe(17);
 
     fireEvent.change(toolSelect, { target: { value: 'where-is-serial' } });
     const editor = getByTestId('mcp-json-editor') as HTMLTextAreaElement;

@@ -57,6 +57,8 @@ import {
 import { emitUiHint } from '../shared/hintEmitter';
 
 export const MAX_PINNED_RESOLVE_ROUNDS = 3;
+export const COMMIT_LEASE_MS = 30_000;
+export const COMMIT_WAVE_MAX_JIRA_CALLS = 10;
 
 export interface WaveCommitDeps {
   db: DbClient;
@@ -259,6 +261,7 @@ export async function commitWave(
     idempotencyKey?: string;
     permittedCages?: ReadonlySet<string>;
     assertWaveCagesEditable?: (waveId: string) => Promise<void>;
+    existingJiraIssueKey?: string | null;
     nowDbMs?: number;
   },
 ): Promise<CommitWaveResult> {
@@ -319,22 +322,60 @@ export async function commitWave(
       maxViolation: certCheck.maxViolation,
     });
   }
+  // ARM-11: Verify stored certificate inputDigest matches the wave row before committing
+  if (parsedCert.inputDigest !== String(wave.input_digest)) {
+    throw new HotswapError('E_CERT_INVALID', 'Stored dual certificate inputDigest does not match swap_wave.input_digest (ARM-11)', {
+      certInputDigest: parsedCert.inputDigest,
+      waveInputDigest: String(wave.input_digest),
+    });
+  }
 
   // Stage-B authorization on waveCages(W) BEFORE any mutation
   if (params.assertWaveCagesEditable) {
     await params.assertWaveCagesEditable(params.waveId);
   }
 
-  // Transition PLANNED -> COMMITTING via CAS
+  // ARM-4 (AB-03): Acquire epoch-fenced commit lease on PLANNED -> COMMITTING or expired COMMITTING resume
+  const commitOwner = generateUlid({ nowMs: () => nowDb }, prng);
   if (!isResume) {
     const casCommit = await db.execute(
-      "UPDATE swap_wave SET status = 'COMMITTING', version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'PLANNED' AND version = ?",
-      [nowDb, params.waveId, Number(wave.version)],
+      "UPDATE swap_wave SET status = 'COMMITTING', commit_lease_owner = ?, commit_lease_until = ?, commit_lease_epoch = commit_lease_epoch + 1, version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'PLANNED' AND version = ?",
+      [commitOwner, nowDb + COMMIT_LEASE_MS, nowDb, params.waveId, Number(wave.version)],
     );
     if (casCommit.affectedRows !== 1) {
       throw new HotswapError('E_CONFLICT_CAS', `Concurrent commit detected on wave ${params.waveId}`);
     }
+  } else {
+    const resumeLease = await db.execute(
+      "UPDATE swap_wave SET commit_lease_owner = ?, commit_lease_until = ?, commit_lease_epoch = commit_lease_epoch + 1, version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'COMMITTING' AND (commit_lease_owner IS NULL OR commit_lease_until < ?)",
+      [commitOwner, nowDb + COMMIT_LEASE_MS, nowDb, params.waveId, nowDb],
+    );
+    if (resumeLease.affectedRows !== 1) {
+      throw new HotswapError(
+        'E_CONFLICT_BUSY',
+        `Another commit attempt holds an active commit lease on wave ${params.waveId}; retry shortly`,
+        { waveId: params.waveId },
+      );
+    }
   }
+
+  const leaseRows = await db.query<{ commit_lease_epoch: number }>(
+    'SELECT commit_lease_epoch FROM swap_wave WHERE wave_id = ? AND commit_lease_owner = ? LIMIT 1',
+    [params.waveId, commitOwner],
+  );
+  if (leaseRows.length !== 1) {
+    throw new HotswapError('E_LEASE_LOST', `Lost commit lease on wave ${params.waveId}`);
+  }
+  const commitEpoch = Number(leaseRows[0]!.commit_lease_epoch ?? 0);
+
+  const releaseCommitLeaseBestEffort = async () => {
+    await db
+      .execute(
+        'UPDATE swap_wave SET commit_lease_owner = NULL, commit_lease_until = 0 WHERE wave_id = ? AND commit_lease_owner = ? AND commit_lease_epoch = ?',
+        [params.waveId, commitOwner, commitEpoch],
+      )
+      .catch(() => undefined);
+  };
 
   // Step 1: Atomic slot ownership claims (B3) — preserve slots already claimed by this wave (crash-resume)
   let assignments = await listWaveAttempt0Assignments(db, params.waveId);
@@ -378,13 +419,31 @@ export async function commitWave(
   }
 
   // Supersede any prior wave's EXPEDITE_PENDING rows on won slots (`03` §4.4.7 step 1)
+  // ARM-4 (`AGY-B H4`): Snapshot exact superseded rows so J0/J3 403 compensation restores them cleanly!
+  let supersededExpedites: Array<{ wave_id: string; slot_path: string; attempt: number }> = [];
   if (wonSlots.size > 0) {
     const wonArr = [...wonSlots].sort(compareAscii);
-    await db.execute(
-      `UPDATE swap_assignment SET scan_state = 'RELEASED', exception_code = 'EXPEDITE_SUPERSEDED', version = version + 1 WHERE wave_id <> ? AND slot_path IN ${buildInPlaceholders(wonArr.length)} AND scan_state = 'EXPEDITE_PENDING'`,
+    supersededExpedites = await db.queryLimited<{ wave_id: string; slot_path: string; attempt: number }>(
+      `SELECT wave_id, slot_path, attempt FROM swap_assignment WHERE wave_id <> ? AND slot_path IN ${buildInPlaceholders(wonArr.length)} AND scan_state = 'EXPEDITE_PENDING' LIMIT ?`,
       [params.waveId, ...wonArr],
+      500,
     );
+    if (supersededExpedites.length > 0) {
+      await db.execute(
+        `UPDATE swap_assignment SET scan_state = 'RELEASED', exception_code = 'EXPEDITE_SUPERSEDED', version = version + 1 WHERE wave_id <> ? AND slot_path IN ${buildInPlaceholders(wonArr.length)} AND scan_state = 'EXPEDITE_PENDING'`,
+        [params.waveId, ...wonArr],
+      );
+    }
   }
+
+  const restoreSupersededExpedites = async () => {
+    for (const row of supersededExpedites) {
+      await db.execute(
+        "UPDATE swap_assignment SET scan_state = 'EXPEDITE_PENDING', exception_code = NULL, version = version + 1 WHERE wave_id = ? AND slot_path = ? AND attempt = ? AND scan_state = 'RELEASED' AND exception_code = 'EXPEDITE_SUPERSEDED'",
+        [row.wave_id, row.slot_path, row.attempt],
+      );
+    }
+  };
 
   let latestCertSummary = {
     verified: certCheck.verified,
@@ -440,14 +499,15 @@ export async function commitWave(
   for (let round = 1; round <= MAX_PINNED_RESOLVE_ROUNDS; round++) {
     rounds = round;
     assignments = await listWaveAttempt0Assignments(db, params.waveId);
-    const pendingSpares = assignments.filter(
-      (a) =>
-        a.assign_kind === 'SPARE' &&
-        a.scan_state === 'PLANNED' &&
-        a.assigned_serial &&
-        a.source_cage_id &&
-        wonSlots.has(String(a.slot_path)),
-    );
+      // Accept BOTH PLANNED and HOLD (when approving a Two-Person Rule dispatch hold -> RESERVED!)
+      const pendingSpares = assignments.filter(
+        (a) =>
+          a.assign_kind === 'SPARE' &&
+          (a.scan_state === 'PLANNED' || a.scan_state === 'HOLD') &&
+          a.assigned_serial &&
+          a.source_cage_id &&
+          wonSlots.has(String(a.slot_path)),
+      );
     if (pendingSpares.length === 0) break;
 
     // Group by source_cage_id in canonical ASCII order (1 batched RESERVE block per cage -> Class M2)
@@ -503,7 +563,7 @@ export async function commitWave(
       if (alreadyReservedForThisWave.length > 0) {
         const resSlots = alreadyReservedForThisWave.map((a) => String(a.slot_path));
         await db.execute(
-          `UPDATE swap_assignment SET scan_state = 'RESERVED', version = version + 1 WHERE wave_id = ? AND attempt = 0 AND slot_path IN ${buildInPlaceholders(resSlots.length)} AND scan_state = 'PLANNED'`,
+          `UPDATE swap_assignment SET scan_state = 'RESERVED', version = version + 1 WHERE wave_id = ? AND attempt = 0 AND slot_path IN ${buildInPlaceholders(resSlots.length)} AND scan_state IN ('PLANNED', 'HOLD')`,
           [params.waveId, ...resSlots],
         );
         await db.execute(
@@ -546,9 +606,14 @@ export async function commitWave(
           signer: deps.signer,
           nowDbMs: nowDb,
           demoBatchId: wave.demo_batch_id,
+          projectionSpec: {
+            kind: 'WAVE_RESERVE',
+            waveId: params.waveId,
+            slotPaths: resSlots,
+          },
           onProjections: async () => {
             await db.execute(
-              `UPDATE swap_assignment SET scan_state = 'RESERVED', version = version + 1 WHERE wave_id = ? AND attempt = 0 AND slot_path IN ${buildInPlaceholders(resSlots.length)} AND scan_state = 'PLANNED'`,
+              `UPDATE swap_assignment SET scan_state = 'RESERVED', version = version + 1 WHERE wave_id = ? AND attempt = 0 AND slot_path IN ${buildInPlaceholders(resSlots.length)} AND scan_state IN ('PLANNED', 'HOLD')`,
               [params.waveId, ...resSlots],
             );
             await db.execute(
@@ -651,9 +716,9 @@ export async function commitWave(
     };
   }
 
-  // Transition any PLANNED EXPEDITE_RMA rows to EXPEDITE_PENDING
+  // Transition any PLANNED/HOLD EXPEDITE_RMA rows to EXPEDITE_PENDING
   await db.execute(
-    "UPDATE swap_assignment SET scan_state = 'EXPEDITE_PENDING', version = version + 1 WHERE wave_id = ? AND attempt = 0 AND assign_kind = 'EXPEDITE_RMA' AND scan_state = 'PLANNED'",
+    "UPDATE swap_assignment SET scan_state = 'EXPEDITE_PENDING', version = version + 1 WHERE wave_id = ? AND attempt = 0 AND assign_kind = 'EXPEDITE_RMA' AND scan_state IN ('PLANNED', 'HOLD')",
     [params.waveId],
   );
 
@@ -661,12 +726,12 @@ export async function commitWave(
   const reservedCount = finalAssigns.filter((a) => a.scan_state === 'RESERVED').length;
   const expediteCount = finalAssigns.filter((a) => a.scan_state === 'EXPEDITE_PENDING').length;
 
-  // Step 4: Tiered JSM wave request creation (`J0–J4`, `03` §4.4.7, T-APP-JSM-01..04)
+  // Step 4: Tiered JSM wave request creation (`J0–J4`, `03` §4.4.7, T-APP-JSM-01..04, ARM-4 JQL dedupe)
   // NEVER sends `raiseOnBehalfOf`!
   const cfg = await getAppConfigV1(deps.kvs);
   const opsProjectKey = cfg?.opsProjectKey ?? 'OPS';
-  const jira = new JiraRestClient(deps.jiraAsUser, { maxCalls: 12 });
-  const { remoteHandsAaids } = await computeWaveRemoteHands(db, params.waveId);
+  const jira = new JiraRestClient(deps.jiraAsUser, { maxCalls: COMMIT_WAVE_MAX_JIRA_CALLS });
+  const { waveCages, remoteHandsAaids } = await computeWaveRemoteHands(db, params.waveId);
 
   const summary = `HOTSWAP Wave ${params.waveId.slice(0, 10)} — ${reservedCount} spare swap(s), ${expediteCount} expedite(s)`;
   const description = [
@@ -675,11 +740,26 @@ export async function commitWave(
     `Certificate SHA-256: ${latestCertSummary.certSha256} (verified=${latestCertSummary.verified}, maxViolation=${latestCertSummary.maxViolation})`,
   ].join('\n');
 
-  let jiraIssueKey = wave.jira_issue_key ? String(wave.jira_issue_key) : '';
+  let jiraIssueKey = wave.jira_issue_key
+    ? String(wave.jira_issue_key)
+    : params.existingJiraIssueKey
+      ? String(params.existingJiraIssueKey)
+      : '';
   let jsmTier: 'J0' | 'J1' | 'J2' = 'J1';
   let needParticipantsSync = false;
   let participantsSyncEnqueued = false;
 
+  // ARM-4 (`AB-03`): On COMMITTING resume with no persisted jira_issue_key, de-duplicate via JQL on
+  // `issue.property[hotswap_dcim].waveId` BEFORE creating a Jira issue so retry-after-crash never duplicates tickets!
+  if (!jiraIssueKey && isResume) {
+    const dedupeJql = `project = "${opsProjectKey}" AND issue.property[hotswap_dcim].waveId = "${params.waveId}"`;
+    const found = await jira.searchIssuesJql(dedupeJql, 5).catch(() => ({ ok: false as const, status: 500, issues: [] }));
+    if (found.ok && found.issues.length > 0 && found.issues[0]?.key) {
+      jiraIssueKey = found.issues[0].key;
+    }
+  }
+
+  let createdFreshIssue = false;
   if (!jiraIssueKey) {
     const useJsm = Boolean(cfg?.jsmAvailable && cfg.serviceDeskId && cfg.waveRequestTypeId);
     if (!useJsm) {
@@ -693,6 +773,7 @@ export async function commitWave(
       });
       if (r0.ok && r0.issueKey) {
         jiraIssueKey = r0.issueKey;
+        createdFreshIssue = true;
       } else if (r0.status === 403) {
         await releaseReservedAssignmentsForWave(deps, {
           waveId: params.waveId,
@@ -702,13 +783,14 @@ export async function commitWave(
           exceptionCode: null,
           nowDb,
         });
+        await restoreSupersededExpedites();
         // B9.3: revert EXPEDITE_PENDING -> PLANNED identically to J3
         await db.execute(
           "UPDATE swap_assignment SET scan_state = 'PLANNED', version = version + 1 WHERE wave_id = ? AND attempt = 0 AND scan_state = 'EXPEDITE_PENDING'",
           [params.waveId],
         );
         await db.execute(
-          "UPDATE swap_wave SET status = 'PLANNED', version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'COMMITTING'",
+          "UPDATE swap_wave SET status = 'PLANNED', commit_lease_owner = NULL, commit_lease_until = 0, version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'COMMITTING'",
           [nowDb, params.waveId],
         );
         throw new HotswapError(
@@ -720,7 +802,8 @@ export async function commitWave(
           },
         );
       } else {
-        // J4 transient error -> stays COMMITTING
+        // J4 transient error -> stays COMMITTING, release commit lease immediately for fast retry
+        await releaseCommitLeaseBestEffort();
         throw new HotswapError(
           r0.status === 429 ? 'E_RATE_LIMITED' : 'E_INTERNAL',
           `Transient Jira issue creation failure (${r0.status}); wave remains COMMITTING for idempotent retry`,
@@ -740,6 +823,7 @@ export async function commitWave(
       if (r1.ok && r1.issueKey) {
         jsmTier = 'J1';
         jiraIssueKey = r1.issueKey;
+        createdFreshIssue = true;
         await jira.addIssueLabels(jiraIssueKey, ['hotswap-wave']).catch(() => undefined);
       } else if (r1.status === 400 || r1.status === 403) {
         // J2: retry WITHOUT requestParticipants (enqueue SYNC_PORTAL_PARTICIPANTS *after* ACTIVE + jira_issue_key commit, B8)
@@ -752,10 +836,11 @@ export async function commitWave(
         if (r2.ok && r2.issueKey) {
           jsmTier = 'J2';
           jiraIssueKey = r2.issueKey;
+          createdFreshIssue = true;
           await jira.addIssueLabels(jiraIssueKey, ['hotswap-wave']).catch(() => undefined);
           needParticipantsSync = true;
         } else if (r2.status === 403) {
-          // J3: synchronous compensation -> RELEASE blocks, clear claims, COMMITTING -> PLANNED, E_JSM_CREATE_FORBIDDEN
+          // J3: synchronous compensation -> RELEASE blocks, restore superseded expedites, clear claims, COMMITTING -> PLANNED, E_JSM_CREATE_FORBIDDEN
           await releaseReservedAssignmentsForWave(deps, {
             waveId: params.waveId,
             actorAaid: params.actorAaid,
@@ -764,12 +849,13 @@ export async function commitWave(
             exceptionCode: null,
             nowDb,
           });
+          await restoreSupersededExpedites();
           await db.execute(
             "UPDATE swap_assignment SET scan_state = 'PLANNED', version = version + 1 WHERE wave_id = ? AND attempt = 0 AND scan_state = 'EXPEDITE_PENDING'",
             [params.waveId],
           );
           await db.execute(
-            "UPDATE swap_wave SET status = 'PLANNED', version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'COMMITTING'",
+            "UPDATE swap_wave SET status = 'PLANNED', commit_lease_owner = NULL, commit_lease_until = 0, version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'COMMITTING'",
             [nowDb, params.waveId],
           );
           throw new HotswapError(
@@ -791,6 +877,7 @@ export async function commitWave(
           if (r2b.ok && r2b.issueKey) {
             jsmTier = 'J2';
             jiraIssueKey = r2b.issueKey;
+            createdFreshIssue = true;
             await jira.addIssueLabels(jiraIssueKey, ['hotswap-wave']).catch(() => undefined);
             needParticipantsSync = true;
           } else if (r2b.status === 400) {
@@ -803,7 +890,9 @@ export async function commitWave(
             if (r0Fallback.ok && r0Fallback.issueKey) {
               jsmTier = 'J0';
               jiraIssueKey = r0Fallback.issueKey;
+              createdFreshIssue = true;
             } else {
+              await releaseCommitLeaseBestEffort();
               throw new HotswapError(
                 r0Fallback.status === 429 ? 'E_RATE_LIMITED' : 'E_INTERNAL',
                 `JSM request (400: ${r2b.errorBody ?? r2.errorBody ?? 'bad request'}) and J0 fallback (${r0Fallback.status}: ${r0Fallback.errorBody ?? 'failed'}) failed; wave remains COMMITTING for idempotent retry`,
@@ -811,6 +900,7 @@ export async function commitWave(
               );
             }
           } else {
+            await releaseCommitLeaseBestEffort();
             throw new HotswapError(
               r2b.status === 429 ? 'E_RATE_LIMITED' : 'E_INTERNAL',
               `Transient JSM request creation failure (${r2b.status}${r2b.errorBody ? `: ${r2b.errorBody}` : ''}); wave remains COMMITTING for idempotent retry`,
@@ -818,7 +908,8 @@ export async function commitWave(
             );
           }
         } else {
-          // J4: 5xx / 429 / other transient -> leave COMMITTING
+          // J4: 5xx / 429 / other transient -> leave COMMITTING, release commit lease
+          await releaseCommitLeaseBestEffort();
           throw new HotswapError(
             r2.status === 429 ? 'E_RATE_LIMITED' : 'E_INTERNAL',
             `Transient JSM request creation failure (${r2.status}${r2.errorBody ? `: ${r2.errorBody}` : ''}); wave remains COMMITTING for idempotent retry`,
@@ -827,6 +918,7 @@ export async function commitWave(
         }
       } else {
         // J4: 5xx / 429 on J1 -> leave COMMITTING for idempotent retry / 10-min reaper revert
+        await releaseCommitLeaseBestEffort();
         throw new HotswapError(
           r1.status === 429 ? 'E_RATE_LIMITED' : 'E_INTERNAL',
           `Transient JSM request creation failure (${r1.status}${r1.errorBody ? `: ${r1.errorBody}` : ''}); wave remains COMMITTING for idempotent retry`,
@@ -836,11 +928,35 @@ export async function commitWave(
     }
   }
 
-  // Transition COMMITTING -> ACTIVE and persist jira_issue_key FIRST so async SYNC_PORTAL_PARTICIPANTS worker sees ACTIVE + jira_issue_key (B8)
-  await db.execute(
-    "UPDATE swap_wave SET status = 'ACTIVE', jira_issue_key = ?, jira_project_key = ?, version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'COMMITTING'",
-    [jiraIssueKey, opsProjectKey, nowDb, params.waveId],
+  // Stamp `hotswap_dcim` entity property with `waveId` so crash-resume JQL deduplication finds this exact ticket (`ARM-4`)
+  if (createdFreshIssue && jiraIssueKey) {
+    await jira
+      .putIssueProperty(jiraIssueKey, 'hotswap_dcim', {
+        v: 1,
+        waveId: params.waveId,
+        ackState: 'NONE',
+        deltaSeq: 0,
+        cageId: waveCages[0] ?? 'SPC-Z',
+        pendingCount: 0,
+        bundleParts: 0,
+        bundleSha256: '0'.repeat(64),
+        updatedAt: nowDb,
+      })
+      .catch(() => undefined);
+  }
+
+  // Transition COMMITTING -> ACTIVE fenced on `(commit_lease_owner, commit_lease_epoch)` (`ARM-4`)
+  // Persist jira_issue_key FIRST so async SYNC_PORTAL_PARTICIPANTS worker sees ACTIVE + jira_issue_key (B8)
+  const activateRes = await db.execute(
+    "UPDATE swap_wave SET status = 'ACTIVE', jira_issue_key = ?, jira_project_key = ?, commit_lease_owner = NULL, commit_lease_until = 0, version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'COMMITTING' AND commit_lease_owner = ? AND commit_lease_epoch = ?",
+    [jiraIssueKey, opsProjectKey, nowDb, params.waveId, commitOwner, commitEpoch],
   );
+  if (activateRes.affectedRows !== 1) {
+    throw new HotswapError(
+      'E_LEASE_LOST',
+      `Lost commit lease (epoch=${commitEpoch}) on wave ${params.waveId} before COMMITTING -> ACTIVE`,
+    );
+  }
 
   if (needParticipantsSync) {
     // Enqueue single idempotent SYNC_PORTAL_PARTICIPANTS via audited allowlist (`04` §5.5 item 7) AFTER ACTIVE commit
@@ -1186,6 +1302,19 @@ export async function cancelWave(
     );
   }
 
+  // ARM-4 (`AGY-B H4`): Version-fenced CAS on swap_wave BEFORE releasing reservations so concurrent
+  // commit/scan transitions fail cleanly with E_CONFLICT_CAS (and if crash occurs after CAS, reaper 4b cleans up!)
+  const casCancel = await db.execute(
+    "UPDATE swap_wave SET status = 'CANCELLED', commit_lease_owner = NULL, commit_lease_until = 0, version = version + 1, updated_at = ? WHERE wave_id = ? AND status = ? AND version = ?",
+    [nowDb, params.waveId, wave.status, Number(wave.version)],
+  );
+  if (casCancel.affectedRows !== 1) {
+    throw new HotswapError(
+      'E_CONFLICT_CAS',
+      `Concurrent modification detected while cancelling wave ${params.waveId}`,
+    );
+  }
+
   const releasedCount = await releaseReservedAssignmentsForWave(deps, {
     waveId: params.waveId,
     actorAaid: params.actorAaid,
@@ -1196,13 +1325,14 @@ export async function cancelWave(
   });
 
   await db.execute(
-    "UPDATE swap_assignment SET scan_state = 'RELEASED', exception_code = 'WAVE_CANCELLED', version = version + 1 WHERE wave_id = ? AND scan_state IN ('PLANNED', 'EXPEDITE_PENDING')",
+    "UPDATE swap_assignment SET scan_state = 'RELEASED', exception_code = 'WAVE_CANCELLED', version = version + 1 WHERE wave_id = ? AND scan_state IN ('PLANNED', 'HOLD', 'EXPEDITE_PENDING')",
     [params.waveId],
   );
 
+  // Cancel any pending two-person dispatch approval holds tied to this wave
   await db.execute(
-    "UPDATE swap_wave SET status = 'CANCELLED', version = version + 1, updated_at = ? WHERE wave_id = ? AND status IN ('PLANNED', 'ACTIVE')",
-    [nowDb, params.waveId],
+    "UPDATE dispatch_approval SET status = 'REJECTED', decided_by = ?, decided_at = ?, decision_reason = 'Wave cancelled', version = version + 1 WHERE wave_id = ? AND status = 'PENDING'",
+    [params.actorAaid, nowDb, params.waveId],
   );
 
   await emitUiHint(db, deps.realtime, 'WAVE_CLOSED', { waveId: params.waveId }, { nowDbMs: nowDb, prng: deps.prng });

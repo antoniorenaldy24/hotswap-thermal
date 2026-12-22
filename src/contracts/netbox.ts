@@ -56,6 +56,7 @@ export type NetboxDeltaV1 = z.infer<typeof NetboxDeltaV1Schema>;
 /** Indexed `hotswap_dcim` header property (<= 1 KiB; written header-last by PUBLISH_PROPERTIES). */
 export const HotswapDcimHeaderV1Schema = z.object({
   v: z.literal(1),
+  waveId: UlidSchema.optional(),
   ackState: z.enum(['PENDING', 'ACKED', 'REJECTED', 'NONE']),
   deltaSeq: z.number().int().min(0),
   cageId: CageIdSchema,

@@ -701,7 +701,7 @@ describe('WP-05 Custody Protocols & Concurrency Verification (T-CUS-07..19, T-CO
     expect(swap2.cageId).toBe('SPC-B');
     expect(swap1.seq).not.toBe(swap2.seq);
 
-    // Idempotent replay on duplicate client_request_id returns stored seq without new block
+    // Idempotent replay on duplicate client_request_id with identical payload returns stored seq without new block
     const replay = await executeCustodyMove(h.createClient(), {
       intentId: generateUlid({ nowMs: () => now + 30 }, prng),
       kind: 'SWAP',
@@ -718,6 +718,15 @@ describe('WP-05 Custody Protocols & Concurrency Verification (T-CUS-07..19, T-CO
           fromLoc: `slot:${slot1}`,
           toLoc: 'bench:SPC-B',
           eventType: 'SWAP_PULL',
+        },
+        {
+          serial: 'SPARE-A',
+          expectedVersion: Number(uResA.version),
+          fromState: 'RESERVED',
+          toState: 'INSTALLED',
+          fromLoc: `resv:SPC-A:${waveId}`,
+          toLoc: `slot:${slot1}`,
+          eventType: 'SWAP_INSTALL',
         },
       ],
       routingContext: routingCtx,

@@ -37,6 +37,9 @@ const ENUM_REGISTRY: Record<string, readonly string[]> = {
   JobStatus: Enums.JOB_STATUSES,
   IntegrityFindingKind: Enums.INTEGRITY_FINDING_KINDS,
   HintType: Enums.HINT_TYPES,
+  AgentCallSource: Enums.AGENT_CALL_SOURCES,
+  AgentCallVerdict: Enums.AGENT_CALL_VERDICTS,
+  DispatchApprovalStatus: Enums.DISPATCH_APPROVAL_STATUSES,
 };
 
 export interface DdlAuditResult {
@@ -136,14 +139,82 @@ export function auditDdlSql(rawSql: string): DdlAuditResult {
   return { ok: errors.length === 0, errors, tableCount: unique.size, enumTagsChecked };
 }
 
+export function auditV002DdlSql(rawSql: string): DdlAuditResult {
+  const errors: string[] = [];
+  const expanded = expandMigrationSql(rawSql);
+  const stmts = splitSqlStatements(expanded);
+
+  const forbidden: Array<[RegExp, string]> = [
+    [/\bFOREIGN\s+KEY\b/i, 'V002: FOREIGN KEY is unsupported in Forge SQL (TiDB)'],
+    [/\bREFERENCES\b/i, 'V002: REFERENCES constraint is unsupported in Forge SQL'],
+    [/\bWITH\s+RECURSIVE\b/i, 'V002: WITH RECURSIVE is unsupported in Forge SQL'],
+    [/\bAUTO_RANDOM\b/i, 'V002: AUTO_RANDOM 64-bit IDs corrupt JS JSON (> 2^53-1)'],
+    [/\bAUTO_INCREMENT\b/i, 'V002: AUTO_INCREMENT entity IDs violate INV-03'],
+  ];
+  for (const [re, msg] of forbidden) {
+    if (re.test(expanded)) errors.push(msg);
+  }
+  for (const leak of [/\bH64\b/, /\bAAID\b/, /\bDEMO\b/, /\bTXT\(\d+\)/]) {
+    if (leak.test(expanded)) {
+      errors.push(`V002: Unexpanded DDL macro matching ${String(leak)}`);
+    }
+  }
+
+  let tableCount = 0;
+  for (const stmt of stmts) {
+    if (/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+[a-z0-9_]+/i.test(stmt)) {
+      tableCount++;
+    } else if (!/^ALTER\s+TABLE\s+[a-z0-9_]+\s+ADD\s+COLUMN\s+/i.test(stmt)) {
+      errors.push(`V002: Unsupported DDL statement: ${stmt.slice(0, 60)}`);
+    }
+  }
+
+  const requiredV002: Array<[string, RegExp]> = [
+    ['cage_ledger_head.lease_epoch', /ALTER\s+TABLE\s+cage_ledger_head\s+ADD\s+COLUMN\s+lease_epoch\b/i],
+    ['swap_wave.commit_lease_epoch', /ALTER\s+TABLE\s+swap_wave\s+ADD\s+COLUMN\s+commit_lease_epoch\b/i],
+    ['agent_call_ledger table', /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+agent_call_ledger\b/i],
+    ['dispatch_approval table', /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+dispatch_approval\b/i],
+  ];
+  for (const [label, re] of requiredV002) {
+    if (!re.test(expanded)) errors.push(`V002: Missing required schema element: ${label}`);
+  }
+
+  let enumTagsChecked = 0;
+  for (const match of rawSql.matchAll(/--\s*ENUM:([A-Za-z0-9_]+):([A-Z0-9_|]+)/g)) {
+    const name = match[1]!;
+    const ddlMembers = match[2]!.split('|');
+    const contractMembers = ENUM_REGISTRY[name];
+    if (!contractMembers) {
+      errors.push(`V002 T-DB-29: Unknown enum annotation '${name}' in DDL`);
+      continue;
+    }
+    enumTagsChecked++;
+    const same =
+      ddlMembers.length === contractMembers.length &&
+      ddlMembers.every((v, i) => v === contractMembers[i]);
+    if (!same) {
+      errors.push(
+        `V002 T-DB-29: Enum '${name}' mismatch between DDL [${ddlMembers.join('|')}] and src/contracts/enums.ts [${contractMembers.join('|')}]`,
+      );
+    }
+  }
+
+  return { ok: errors.length === 0, errors, tableCount, enumTagsChecked };
+}
+
 if (process.argv[1] && path.basename(process.argv[1]).startsWith('check-ddl')) {
   const ddlPath = path.join(process.cwd(), 'migrations', 'v001_init.sql');
   const res = auditDdlSql(fs.readFileSync(ddlPath, 'utf8'));
-  if (!res.ok) {
-    for (const e of res.errors) console.error(`[check-ddl] FAIL: ${e}`);
+  const v002Path = path.join(process.cwd(), 'migrations', 'v002_elevation.sql');
+  const resV002 = fs.existsSync(v002Path)
+    ? auditV002DdlSql(fs.readFileSync(v002Path, 'utf8'))
+    : { ok: true, errors: [], tableCount: 0, enumTagsChecked: 0 };
+
+  if (!res.ok || !resV002.ok) {
+    for (const e of [...res.errors, ...resV002.errors]) console.error(`[check-ddl] FAIL: ${e}`);
     process.exit(1);
   }
   console.log(
-    `[check-ddl] PASS: ${res.tableCount} unique TiDB-legal tables, ${res.enumTagsChecked} enum annotations match src/contracts/enums.ts.`,
+    `[check-ddl] PASS: ${res.tableCount} V001 + ${resV002.tableCount} V002 TiDB-legal tables, ${res.enumTagsChecked + resV002.enumTagsChecked} enum annotations match src/contracts/enums.ts.`,
   );
 }

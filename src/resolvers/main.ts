@@ -57,6 +57,10 @@ import {
   createEpochSealForCage,
   exportSealedCustodyBundle,
 } from '../app/custody/custodyQueryService';
+import {
+  approveDispatchHold as approveDispatchHoldService,
+  rejectDispatchHold as rejectDispatchHoldService,
+} from '../app/dispatch/dispatchApprovalService';
 import { approveUnrecordedSwapReconcile } from '../app/drift/driftService';
 import {
   ingestSignals,
@@ -96,6 +100,10 @@ import {
   getValidatorHeartbeat,
   probeValidatorLive,
 } from '../app/setup/setupService';
+import {
+  listDispatchApprovals as listDispatchApprovalsRepo,
+  listRecentAgentCalls,
+} from '../db/agentLedgerRepo';
 import { buildInPlaceholders, DbClient } from '../db/client';
 import {
   getCageLedgerHead,
@@ -294,6 +302,8 @@ const SaveSetupInputSchema = z.object({
   custodyPruneAtQuotaPct: z.number().int().min(10).max(99).optional(),
   driftDeltasViaMcpOnlyConfirmed: z.boolean().optional(),
   rovoDisabledOverride: z.boolean().optional(),
+  dispatchHoldTtlMin: z.number().int().min(5).max(1440).optional(),
+  singleAdminDemoMode: z.boolean().optional(),
 });
 
 const SaveCagesInputSchema = z.object({
@@ -2930,6 +2940,101 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       }
       await saveAppConfigV1(rt.kvs, { opsProjectKey });
       return { ok: true, opsProjectKey };
+    },
+
+    // -------------------------------------------------------------------------
+    // X8: Agent Air-Traffic Control (ATC) Feed & Two-Person Human Approval Actions
+    // -------------------------------------------------------------------------
+    async getAgentAtcFeed({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({ limit: z.number().int().min(1).max(200).default(50) })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid getAgentAtcFeed input');
+      const receipts = await listRecentAgentCalls(rt.db, parsed.data.limit);
+      return { ok: true, receipts };
+    },
+
+    async listDispatchApprovals({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      const parsed = z
+        .object({
+          status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED']).optional(),
+          waveId: UlidSchema.optional(),
+          limit: z.number().int().min(1).max(200).default(50),
+        })
+        .safeParse(payload ?? {});
+      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid listDispatchApprovals input');
+      const approvals = await listDispatchApprovalsRepo(rt.db, parsed.data);
+      return { ok: true, approvals };
+    },
+
+    async approveDispatchHold({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z
+        .object({
+          approvalId: UlidSchema,
+          reason: z.string().min(1).max(500).optional(),
+        })
+        .safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid approveDispatchHold input', { issues: parsed.error.issues });
+      }
+      const allCageIds = await listAllCageIds(rt.db);
+      const editablePool = await rt.authz.checkStageBCages(rt.db, allCageIds, 'EDIT_ISSUES', 'FILTER');
+      const res = await approveDispatchHoldService(
+        {
+          db: rt.db,
+          jiraAsUser: rt.jiraAsUser,
+          kvs: rt.kvs,
+          signer: rt.signer,
+          realtime: rt.realtime,
+          mcpQueue: rt.mcpQueue,
+          prng: rt.prng,
+        },
+        {
+          approvalId: parsed.data.approvalId,
+          approverAaid: stageA.accountId,
+          reason: parsed.data.reason,
+          permittedCages: editablePool.permittedCages,
+          assertWaveCagesEditable: async (wid) => {
+            await rt.authz.checkStageBWave(rt.db, wid, 'EDIT_ISSUES', 'REQUIRE_ALL');
+          },
+          assertCagesEditable: async (cages) => {
+            await rt.authz.checkStageBCages(rt.db, cages, 'EDIT_ISSUES', 'REQUIRE_ALL');
+          },
+        },
+      );
+      return { ok: true, ...res };
+    },
+
+    async rejectDispatchHold({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const parsed = z
+        .object({
+          approvalId: UlidSchema,
+          reason: z.string().min(3).max(500),
+        })
+        .safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid rejectDispatchHold input', { issues: parsed.error.issues });
+      }
+      const res = await rejectDispatchHoldService(
+        { db: rt.db, realtime: rt.realtime, prng: rt.prng },
+        {
+          approvalId: parsed.data.approvalId,
+          approverAaid: stageA.accountId,
+          reason: parsed.data.reason,
+          assertWaveCagesEditable: async (wid) => {
+            await rt.authz.checkStageBWave(rt.db, wid, 'EDIT_ISSUES', 'REQUIRE_ALL');
+          },
+        },
+      );
+      return { ok: true, ...res };
     },
   };
 }

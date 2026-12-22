@@ -47,6 +47,9 @@ export interface SwapWaveRow {
   updated_at: number;
   version: number;
   demo_batch_id: string | null;
+  commit_lease_owner?: string | null;
+  commit_lease_until?: number;
+  commit_lease_epoch?: number;
 }
 
 export interface SwapAssignmentRow extends Record<string, unknown> {
@@ -74,6 +77,9 @@ export interface SwapAssignmentRow extends Record<string, unknown> {
   verify_evidence: VerifyEvidence | null;
   version: number;
   demo_batch_id: string | null;
+  commit_lease_owner?: string | null;
+  commit_lease_until?: number;
+  commit_lease_epoch?: number;
 }
 
 export interface RetryPlanRow {
@@ -162,7 +168,7 @@ export async function insertWaveWithCertificate(
 
 export async function getWaveById(db: DbClient, waveId: string): Promise<SwapWaveRow | null> {
   const rows = await db.query<SwapWaveRow>(
-    'SELECT wave_id, status, scope_path, spare_cap_mode, input_digest, plan_digest, cert_sha256, cert_chunks, cert_verified, max_violation, residual_arcs, optimal_obj60, greedy_obj60, optimal_cash60, greedy_cash60, fault_count, expedite_count, blocked_bay_count, pinned_count, solver_ms, jira_issue_key, jira_project_key, expires_at, created_by, created_at, updated_at, version, demo_batch_id FROM swap_wave WHERE wave_id = ? LIMIT 1',
+    'SELECT wave_id, status, scope_path, spare_cap_mode, input_digest, plan_digest, cert_sha256, cert_chunks, cert_verified, max_violation, residual_arcs, optimal_obj60, greedy_obj60, optimal_cash60, greedy_cash60, fault_count, expedite_count, blocked_bay_count, pinned_count, solver_ms, jira_issue_key, jira_project_key, expires_at, created_by, created_at, updated_at, version, demo_batch_id, commit_lease_owner, commit_lease_until, commit_lease_epoch FROM swap_wave WHERE wave_id = ? LIMIT 1',
     [waveId],
   );
   return rows[0] ?? null;
@@ -170,7 +176,7 @@ export async function getWaveById(db: DbClient, waveId: string): Promise<SwapWav
 
 export async function getWaveByIssueKey(db: DbClient, issueKey: string): Promise<SwapWaveRow | null> {
   const rows = await db.query<SwapWaveRow>(
-    'SELECT wave_id, status, scope_path, spare_cap_mode, input_digest, plan_digest, cert_sha256, cert_chunks, cert_verified, max_violation, residual_arcs, optimal_obj60, greedy_obj60, optimal_cash60, greedy_cash60, fault_count, expedite_count, blocked_bay_count, pinned_count, solver_ms, jira_issue_key, jira_project_key, expires_at, created_by, created_at, updated_at, version, demo_batch_id FROM swap_wave WHERE jira_issue_key = ? LIMIT 1',
+    'SELECT wave_id, status, scope_path, spare_cap_mode, input_digest, plan_digest, cert_sha256, cert_chunks, cert_verified, max_violation, residual_arcs, optimal_obj60, greedy_obj60, optimal_cash60, greedy_cash60, fault_count, expedite_count, blocked_bay_count, pinned_count, solver_ms, jira_issue_key, jira_project_key, expires_at, created_by, created_at, updated_at, version, demo_batch_id, commit_lease_owner, commit_lease_until, commit_lease_epoch FROM swap_wave WHERE jira_issue_key = ? LIMIT 1',
     [issueKey],
   );
   return rows[0] ?? null;
@@ -265,45 +271,56 @@ export async function fenceWaveActive(
 }
 
 /**
- * Evaluates wave `ACTIVE -> VERIFIED` transition (`02` §3.3.4):
- * Reads `version` BEFORE `latestOpen(W)` (or uses caller's pre-mutation `knownVersion` read earlier in the same invocation),
- * then CASes `ACTIVE -> VERIFIED` on that exact version so any concurrent write-then-fence operation either serialized
- * before `latestOpen` or fails its fence!
+ * Evaluates wave `ACTIVE -> VERIFIED` transition (`02` §3.3.4, `ARM-3` / `AGY-B B3`):
+ * Reads `version` BEFORE `latestOpen(W)` (or uses caller's pre-mutation `knownVersion` on attempt 0),
+ * then CASes `ACTIVE -> VERIFIED` on that exact version so any concurrent write-then-fence operation
+ * either serialized before `latestOpen` or fails its fence.
+ *
+ * ARM-3 Liveness: On CAS loss (`affectedRows === 0` with `open.length === 0`), re-reads fresh wave
+ * status & version BEFORE re-evaluating `latestOpen(W)` for up to `maxRetries` (default 3) retries.
+ * Zero extra SQL statements on the uncontended fast path!
  */
 export async function tryTransitionWaveToVerified(
   db: DbClient,
   waveId: string,
-  options: { nowDbMs?: number; knownVersion?: number; skipClaimClear?: boolean } = {},
+  options: { nowDbMs?: number; knownVersion?: number; skipClaimClear?: boolean; maxRetries?: number } = {},
 ): Promise<{ transitioned: boolean; openCount: number }> {
-  let versionBefore: number;
-  if (options.knownVersion !== undefined) {
-    versionBefore = options.knownVersion;
-  } else {
-    const wave = await getWaveById(db, waveId);
-    if (!wave || wave.status !== 'ACTIVE') {
-      return { transitioned: false, openCount: -1 };
+  const maxRetries = options.maxRetries ?? 3;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let versionBefore: number;
+    if (attempt === 0 && options.knownVersion !== undefined) {
+      versionBefore = options.knownVersion;
+    } else {
+      const wave = await getWaveById(db, waveId);
+      if (!wave || wave.status !== 'ACTIVE') {
+        return { transitioned: false, openCount: -1 };
+      }
+      versionBefore = Number(wave.version);
     }
-    versionBefore = Number(wave.version);
-  }
-  const open = await queryLatestOpenAssignments(db, waveId);
-  if (open.length > 0) {
-    return { transitioned: false, openCount: open.length };
-  }
-  const nowDb = options.nowDbMs ?? (await db.nowDbMs());
-  const res = await db.execute(
-    "UPDATE swap_wave SET status = 'VERIFIED', version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'ACTIVE' AND version = ?",
-    [nowDb, waveId, versionBefore],
-  );
-  if (res.affectedRows === 1) {
-    // Clear remaining claims (especially EXPEDITE_PENDING slots) so still-FAULTED slots enter the next wave solve (`02` §3.3.1 & §3.3.4)
-    if (!options.skipClaimClear) {
-      await db.execute(
-        'UPDATE topo_slot SET claim_wave_id = NULL, version = version + 1, updated_at = ? WHERE claim_wave_id = ?',
-        [nowDb, waveId],
-      );
+
+    const open = await queryLatestOpenAssignments(db, waveId);
+    if (open.length > 0) {
+      return { transitioned: false, openCount: open.length };
     }
-    return { transitioned: true, openCount: 0 };
+
+    const nowDb = attempt === 0 && options.nowDbMs !== undefined ? options.nowDbMs : await db.nowDbMs();
+    const res = await db.execute(
+      "UPDATE swap_wave SET status = 'VERIFIED', version = version + 1, updated_at = ? WHERE wave_id = ? AND status = 'ACTIVE' AND version = ?",
+      [nowDb, waveId, versionBefore],
+    );
+    if (res.affectedRows === 1) {
+      // Clear remaining claims (especially EXPEDITE_PENDING slots) so still-FAULTED slots enter the next wave solve (`02` §3.3.1 & §3.3.4)
+      if (!options.skipClaimClear) {
+        await db.execute(
+          'UPDATE topo_slot SET claim_wave_id = NULL, version = version + 1, updated_at = ? WHERE claim_wave_id = ?',
+          [nowDb, waveId],
+        );
+      }
+      return { transitioned: true, openCount: 0 };
+    }
   }
+
   return { transitioned: false, openCount: 0 };
 }
 

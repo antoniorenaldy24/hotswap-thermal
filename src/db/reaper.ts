@@ -19,15 +19,18 @@ import { buildInPlaceholders, type DbClient } from './client';
 import {
   executeBatchedUnlockM4,
   executeCustodyMove,
+  reprojectFromLedger,
   type MoveExecutionItem,
   type StoredMoveIntentPayload,
 } from './move';
+import { tryTransitionWaveToVerified } from './waveRepo';
 
 export const STALE_INTENT_AGE_MS = 60_000;
 export const STALE_COMMITTING_WAVE_MS = 10 * 60_000;
 export const CERT_CHUNK_CLEANUP_AGE_MS = 24 * 3_600_000;
 export const STALE_RESERVATION_FINDING_MS = 24 * 3_600_000;
 export const UI_EVENT_TTL_MS = 86_400_000;
+export const AGENT_LEDGER_TTL_MS = 30 * 86_400_000;
 export const TTL_DELETE_BATCH = 1000;
 export const TTL_DELETE_MAX_LOOPS = 10;
 
@@ -38,6 +41,8 @@ export interface ReaperSweepSummary {
   pendingLegsCommitted: number;
   orphanPendingLegsDeleted: number;
   committingWavesReverted: number;
+  wavesTransitionedVerified: number;
+  holdsExpired: number;
   reservationsReleased: number;
   reservationsDeferred: number;
   plannedWavesExpired: number;
@@ -88,6 +93,7 @@ export async function recoverSingleMoveIntent(
     intent_id: string;
     cage_id: string;
     items_json: string;
+    wave_id?: string | null;
   },
 ): Promise<'ROLLED_FORWARD' | 'ROLLED_BACK' | 'IN_FLIGHT'> {
   const nowDb = await db.nowDbMs();
@@ -105,9 +111,10 @@ export async function recoverSingleMoveIntent(
       if (Number(head.lease_until) >= nowDb) {
         return 'IN_FLIGHT';
       }
-      // Expired lease held by this intent: revoke it atomically, then re-verify committed(I)
+      // ARM-2 (AB-02): Revoke expired lease AND atomically increment `lease_epoch` fencing token
+      // so any slow straggler holding the old `lease_epoch` can NEVER commit at A5 after rollback!
       await db.execute(
-        'UPDATE cage_ledger_head SET lease_owner = NULL, lease_until = 0 WHERE cage_id = ? AND lease_owner = ? AND lease_until < ?',
+        'UPDATE cage_ledger_head SET lease_owner = NULL, lease_until = 0, lease_epoch = lease_epoch + 1 WHERE cage_id = ? AND lease_owner = ? AND lease_until < ?',
         [intent.cage_id, intent.intent_id, nowDb],
       );
       check = await isIntentCommitted(db, intent.cage_id, intent.intent_id);
@@ -115,11 +122,21 @@ export async function recoverSingleMoveIntent(
   }
 
   if (check.committed && check.seq !== null) {
+    // ARM-2 (AGY-B B2): Complete BOTH M4 batched serial unlock AND idempotent M5 ledger reprojection
+    // BEFORE marking move_intent = ROLLED_FORWARD (crash-safe if reaper itself restarts mid-recovery!)
     await executeBatchedUnlockM4(db, {
       intentId: intent.intent_id,
       cageId: intent.cage_id,
       seq: check.seq,
       items: payload.items,
+      nowDb,
+    });
+    await reprojectFromLedger(db, {
+      intentId: intent.intent_id,
+      cageId: intent.cage_id,
+      seq: check.seq,
+      waveId: intent.wave_id ?? null,
+      payload,
       nowDb,
     });
     await db.execute(
@@ -165,9 +182,10 @@ export async function recoverStaleIntentIfExpired(
     intent_id: string;
     cage_id: string;
     items_json: string;
+    wave_id: string | null;
     created_at: number;
   }>(
-    "SELECT intent_id, cage_id, items_json, created_at FROM move_intent WHERE intent_id = ? AND status = 'STARTED' LIMIT 1",
+    "SELECT intent_id, cage_id, items_json, wave_id, created_at FROM move_intent WHERE intent_id = ? AND status = 'STARTED' LIMIT 1",
     [intentId],
   );
   const row = rows[0];
@@ -388,6 +406,8 @@ export async function runReaperSweep(
     pendingLegsCommitted: 0,
     orphanPendingLegsDeleted: 0,
     committingWavesReverted: 0,
+    wavesTransitionedVerified: 0,
+    holdsExpired: 0,
     reservationsReleased: 0,
     reservationsDeferred: 0,
     plannedWavesExpired: 0,
@@ -404,8 +424,9 @@ export async function runReaperSweep(
     intent_id: string;
     cage_id: string;
     items_json: string;
+    wave_id: string | null;
   }>(
-    "SELECT intent_id, cage_id, items_json FROM move_intent WHERE status = 'STARTED' AND created_at <= ? ORDER BY created_at ASC LIMIT ?",
+    "SELECT intent_id, cage_id, items_json, wave_id FROM move_intent WHERE status = 'STARTED' AND created_at <= ? ORDER BY created_at ASC LIMIT ?",
     [nowDb - staleIntentAgeMs],
     100,
   );
@@ -467,17 +488,19 @@ export async function runReaperSweep(
       }
     }
 
-    // Delete orphan PENDING legs ONLY while holding the cage lease (A1) with atomic EXISTS lease fence
+    // Delete orphan PENDING legs ONLY while holding an epoch-fenced cage lease (A1) with atomic EXISTS lease fence
     if (hasOrphans) {
       const leaseNow = await db.nowDbMs();
       const gotLease = await db.execute(
-        'UPDATE cage_ledger_head SET lease_owner = ?, lease_until = ? WHERE cage_id = ? AND (lease_owner IS NULL OR lease_until < ?)',
+        'UPDATE cage_ledger_head SET lease_owner = ?, lease_until = ?, lease_epoch = lease_epoch + 1 WHERE cage_id = ? AND (lease_owner IS NULL OR lease_until < ?)',
         [options.reaperId, leaseNow + INTERACTIVE_LEASE_MS, cageId, leaseNow],
       );
       if (gotLease.affectedRows === 1) {
+        let reaperEpoch = 0;
         try {
           const fresh = await resolveCanonicalIntentMap(db, cageId);
           if (fresh.head && fresh.head.lease_owner === options.reaperId) {
+            reaperEpoch = Number(fresh.head.lease_epoch ?? 0);
             const curSeq = Number(fresh.head.seq);
             const curPruned = Number(fresh.head.pruned_through_seq);
             let purgedAboveHead = false;
@@ -486,8 +509,8 @@ export async function runReaperSweep(
               if (target.seq > curSeq) {
                 if (!purgedAboveHead) {
                   const del = await db.execute(
-                    "DELETE FROM custody_leg WHERE cage_id = ? AND seq > ? AND commit_state = 'PENDING' AND EXISTS (SELECT 1 FROM cage_ledger_head WHERE cage_id = ? AND seq = ? AND lease_owner = ? AND lease_until >= ?)",
-                    [cageId, curSeq, cageId, curSeq, options.reaperId, delNow],
+                    "DELETE FROM custody_leg WHERE cage_id = ? AND seq > ? AND commit_state = 'PENDING' AND EXISTS (SELECT 1 FROM cage_ledger_head WHERE cage_id = ? AND seq = ? AND lease_owner = ? AND lease_epoch = ? AND lease_until >= ?)",
+                    [cageId, curSeq, cageId, curSeq, options.reaperId, reaperEpoch, delNow],
                   );
                   summary.orphanPendingLegsDeleted += del.affectedRows;
                   purgedAboveHead = true;
@@ -501,8 +524,8 @@ export async function runReaperSweep(
                   summary.pendingLegsCommitted += upd.affectedRows;
                 } else {
                   const del = await db.execute(
-                    "DELETE FROM custody_leg WHERE cage_id = ? AND seq = ? AND intent_id = ? AND commit_state = 'PENDING' AND EXISTS (SELECT 1 FROM cage_ledger_head WHERE cage_id = ? AND seq = ? AND lease_owner = ? AND lease_until >= ?)",
-                    [cageId, target.seq, target.intentId, cageId, curSeq, options.reaperId, delNow],
+                    "DELETE FROM custody_leg WHERE cage_id = ? AND seq = ? AND intent_id = ? AND commit_state = 'PENDING' AND EXISTS (SELECT 1 FROM cage_ledger_head WHERE cage_id = ? AND seq = ? AND lease_owner = ? AND lease_epoch = ? AND lease_until >= ?)",
+                    [cageId, target.seq, target.intentId, cageId, curSeq, options.reaperId, reaperEpoch, delNow],
                   );
                   summary.orphanPendingLegsDeleted += del.affectedRows;
                 }
@@ -511,8 +534,8 @@ export async function runReaperSweep(
           }
         } finally {
           await db.execute(
-            'UPDATE cage_ledger_head SET lease_owner = NULL, lease_until = 0 WHERE cage_id = ? AND lease_owner = ?',
-            [cageId, options.reaperId],
+            'UPDATE cage_ledger_head SET lease_owner = NULL, lease_until = 0 WHERE cage_id = ? AND lease_owner = ? AND lease_epoch = ?',
+            [cageId, options.reaperId, reaperEpoch],
           );
         }
       }
@@ -562,12 +585,26 @@ export async function runReaperSweep(
     summary.reservationsDeferred += rel.deferredCount;
     if (rel.deferredCount === 0) {
       const rev = await db.execute(
-        "UPDATE swap_wave SET status = 'PLANNED', version = version + 1, updated_at = ? WHERE wave_id = ? AND version = ? AND status = 'COMMITTING' AND jira_issue_key IS NULL",
+        "UPDATE swap_wave SET status = 'PLANNED', commit_lease_owner = NULL, commit_lease_until = 0, version = version + 1, updated_at = ? WHERE wave_id = ? AND version = ? AND status = 'COMMITTING' AND jira_issue_key IS NULL",
         [nowDb, wid, Number(w.version)],
       );
       if (rev.affectedRows === 1) {
         summary.committingWavesReverted++;
       }
+    }
+  }
+
+  // 3b. ARM-3 Wave Liveness Sweeper (`AGY-B B3`): any ACTIVE wave that has assignments and zero open
+  //     assignments (e.g. after concurrent scan CAS contention) transitions to VERIFIED with a fresh version read.
+  const activeWaves = await db.queryLimited<{ wave_id: string }>(
+    "SELECT w.wave_id FROM swap_wave w WHERE w.status = 'ACTIVE' AND EXISTS (SELECT 1 FROM swap_assignment a WHERE a.wave_id = w.wave_id) ORDER BY w.updated_at ASC LIMIT ?",
+    [],
+    100,
+  );
+  for (const aw of activeWaves) {
+    const tr = await tryTransitionWaveToVerified(db, String(aw.wave_id), { nowDbMs: nowDb });
+    if (tr.transitioned) {
+      summary.wavesTransitionedVerified++;
     }
   }
 
@@ -610,6 +647,47 @@ export async function runReaperSweep(
     });
     summary.reservationsReleased += rel.releasedCount;
     summary.reservationsDeferred += rel.deferredCount;
+  }
+
+  // 4c. X8 Two-Person Rule: Expire timed-out PENDING dispatch holds (`HOLD -> RELEASED(HOLD_EXPIRED)`),
+  //     clearing soft holds so spares & slots are never stranded if human approval times out (`I-MCP-1`).
+  const expiredHolds = await db.queryLimited<{
+    approval_id: string;
+    wave_id: string;
+    slot_path: string | null;
+    version: number;
+  }>(
+    "SELECT approval_id, wave_id, slot_path, version FROM dispatch_approval WHERE status = 'PENDING' AND hold_expires_at <= ? ORDER BY hold_expires_at ASC LIMIT ?",
+    [nowDb],
+    100,
+  );
+  for (const h of expiredHolds) {
+    const updHold = await db.execute(
+      "UPDATE dispatch_approval SET status = 'EXPIRED', decided_at = ?, decision_reason = 'Hold timed out before human approval', version = version + 1 WHERE approval_id = ? AND status = 'PENDING' AND version = ?",
+      [nowDb, String(h.approval_id), Number(h.version)],
+    );
+    if (updHold.affectedRows === 1) {
+      summary.holdsExpired++;
+      if (h.slot_path) {
+        await db.execute(
+          "UPDATE swap_assignment SET scan_state = 'RELEASED', exception_code = 'HOLD_EXPIRED', version = version + 1 WHERE wave_id = ? AND slot_path = ? AND scan_state = 'HOLD'",
+          [String(h.wave_id), String(h.slot_path)],
+        );
+      } else {
+        await db.execute(
+          "UPDATE swap_assignment SET scan_state = 'PLANNED', exception_code = 'HOLD_EXPIRED', version = version + 1 WHERE wave_id = ? AND scan_state = 'HOLD'",
+          [String(h.wave_id)],
+        );
+      }
+      await db.execute(
+        "INSERT IGNORE INTO ui_event (event_id, type, refs_json, created_at) VALUES (?, 'DISPATCH_HOLD_EXPIRED', ?, ?)",
+        [
+          makeId(),
+          JSON.stringify({ approvalId: String(h.approval_id), waveId: String(h.wave_id) }),
+          nowDb,
+        ],
+      );
+    }
   }
 
   // 5. Clear dangling topo_slot.claim_wave_id pointing to missing or terminal wave (B3)
@@ -693,11 +771,12 @@ export async function runReaperSweep(
   );
   summary.warnsCleared += warnRes.affectedRows;
 
-  // 8. TTL cleanup (`webhook_nonce`, `idempotency_record`, `ui_event`) — DELETE ... LIMIT 1000 (<= 10 loops each, B7)
+  // 8. TTL cleanup (`webhook_nonce`, `idempotency_record`, `ui_event`, `agent_call_ledger`) — DELETE ... LIMIT 1000 (<= 10 loops each, B7, I-MCP-2)
   const ttlDeletes: Array<{ sql: string; cutoff: number }> = [
     { sql: 'DELETE FROM webhook_nonce WHERE expires_at < ? LIMIT 1000', cutoff: nowDb },
     { sql: 'DELETE FROM idempotency_record WHERE expires_at < ? LIMIT 1000', cutoff: nowDb },
     { sql: 'DELETE FROM ui_event WHERE created_at < ? LIMIT 1000', cutoff: nowDb - UI_EVENT_TTL_MS },
+    { sql: 'DELETE FROM agent_call_ledger WHERE created_at < ? LIMIT 1000', cutoff: nowDb - AGENT_LEDGER_TTL_MS },
   ];
   for (const td of ttlDeletes) {
     for (let loop = 0; loop < TTL_DELETE_MAX_LOOPS; loop++) {

@@ -41,6 +41,7 @@ export interface CageLedgerHeadRow {
   sig_key_id: string | null;
   lease_owner: string | null;
   lease_until: number;
+  lease_epoch: number;
   pruned_through_seq: number;
   pruned_anchor_hash: string | null;
   pruned_seal_id: string | null;
@@ -73,7 +74,7 @@ export interface AppendBlockOptions {
   /** Test-only hook invoked right after A1 lease acquisition (before A2 head read). */
   onAfterLeaseAcquired?: (info: { cageId: string; intentId: string }) => Promise<void>;
   /** Test-only hook invoked right after A2 head read (before A3/A4, to test post-A2 straggler fencing). */
-  onAfterHeadRead?: (info: { cageId: string; intentId: string; seq: number }) => Promise<void>;
+  onAfterHeadRead?: (info: { cageId: string; intentId: string; seq: number; leaseEpoch: number }) => Promise<void>;
 }
 
 export interface AppendBlockResult {
@@ -99,7 +100,7 @@ export async function ensureCageLedgerHead(
   const nowDb = nowDbMs ?? (await db.nowDbMs());
   const genesisHash = computeGenesisHeadHash(cageId);
   await db.execute(
-    'INSERT IGNORE INTO cage_ledger_head (cage_id, seq, head_hash, head_intent_id, signed_root_b64, sig_key_id, lease_owner, lease_until, pruned_through_seq, pruned_anchor_hash, pruned_seal_id, updated_at, demo_batch_id) VALUES (?, 0, ?, NULL, NULL, NULL, NULL, 0, 0, NULL, NULL, ?, ?)',
+    'INSERT IGNORE INTO cage_ledger_head (cage_id, seq, head_hash, head_intent_id, signed_root_b64, sig_key_id, lease_owner, lease_until, lease_epoch, pruned_through_seq, pruned_anchor_hash, pruned_seal_id, updated_at, demo_batch_id) VALUES (?, 0, ?, NULL, NULL, NULL, NULL, 0, 0, 0, NULL, NULL, ?, ?)',
     [cageId, genesisHash, nowDb, demoBatchId],
   );
 }
@@ -155,7 +156,7 @@ export async function appendCustodyBlock(
       nowDb = await db.nowDbMs();
     }
     const res = await db.execute(
-      'UPDATE cage_ledger_head SET lease_owner = ?, lease_until = ? WHERE cage_id = ? AND (lease_owner IS NULL OR lease_until < ?)',
+      'UPDATE cage_ledger_head SET lease_owner = ?, lease_until = ?, lease_epoch = lease_epoch + 1 WHERE cage_id = ? AND (lease_owner IS NULL OR lease_until < ?)',
       [input.intentId, nowDb + leaseMs, input.cageId, nowDb],
     );
     if (res.affectedRows === 1) {
@@ -163,10 +164,10 @@ export async function appendCustodyBlock(
       break;
     }
     if (!ensuredHead) {
-      // Cold cage: atomically initialize genesis head AND acquire lease in 1 statement (Class M1 budget)
+      // Cold cage: atomically initialize genesis head AND acquire fenced lease (lease_epoch=1) in 1 statement (Class M1 budget)
       const genesisHash = computeGenesisHeadHash(input.cageId);
       const insHead = await db.execute(
-        'INSERT IGNORE INTO cage_ledger_head (cage_id, seq, head_hash, head_intent_id, signed_root_b64, sig_key_id, lease_owner, lease_until, pruned_through_seq, pruned_anchor_hash, pruned_seal_id, updated_at, demo_batch_id) VALUES (?, 0, ?, NULL, NULL, NULL, ?, ?, 0, NULL, NULL, ?, ?)',
+        'INSERT IGNORE INTO cage_ledger_head (cage_id, seq, head_hash, head_intent_id, signed_root_b64, sig_key_id, lease_owner, lease_until, lease_epoch, pruned_through_seq, pruned_anchor_hash, pruned_seal_id, updated_at, demo_batch_id) VALUES (?, 0, ?, NULL, NULL, NULL, ?, ?, 1, 0, NULL, NULL, ?, ?)',
         [input.cageId, genesisHash, input.intentId, nowDb + leaseMs, nowDb, demoBatchId],
       );
       ensuredHead = true;
@@ -176,7 +177,7 @@ export async function appendCustodyBlock(
         break;
       }
       const coldRetry = await db.execute(
-        'UPDATE cage_ledger_head SET lease_owner = ?, lease_until = ? WHERE cage_id = ? AND (lease_owner IS NULL OR lease_until < ?)',
+        'UPDATE cage_ledger_head SET lease_owner = ?, lease_until = ?, lease_epoch = lease_epoch + 1 WHERE cage_id = ? AND (lease_owner IS NULL OR lease_until < ?)',
         [input.intentId, nowDb + leaseMs, input.cageId, nowDb],
       );
       if (coldRetry.affectedRows === 1) {
@@ -197,11 +198,11 @@ export async function appendCustodyBlock(
     await options.onAfterLeaseAcquired({ cageId: input.cageId, intentId: input.intentId });
   }
 
-  // A2: Read current head under lease
+  // A2: Read current head + monotonic fencing token (`lease_epoch`, ARM-2 / AB-02) under lease
   const headRows = await db.query<
-    Pick<CageLedgerHeadRow, 'seq' | 'head_hash' | 'head_intent_id'>
+    Pick<CageLedgerHeadRow, 'seq' | 'head_hash' | 'head_intent_id' | 'lease_epoch'>
   >(
-    'SELECT seq, head_hash, head_intent_id FROM cage_ledger_head WHERE cage_id = ? AND lease_owner = ?',
+    'SELECT seq, head_hash, head_intent_id, lease_epoch FROM cage_ledger_head WHERE cage_id = ? AND lease_owner = ?',
     [input.cageId, input.intentId],
   );
   if (headRows.length !== 1) {
@@ -210,36 +211,37 @@ export async function appendCustodyBlock(
   const h = Number(headRows[0]!.seq);
   const prevHash = String(headRows[0]!.head_hash);
   const prevIntentId = headRows[0]!.head_intent_id ? String(headRows[0]!.head_intent_id) : null;
+  const leaseEpoch = Number(headRows[0]!.lease_epoch ?? 0);
   const nextSeq = h + 1;
 
   if (options.onAfterHeadRead) {
-    await options.onAfterHeadRead({ cageId: input.cageId, intentId: input.intentId, seq: h });
+    await options.onAfterHeadRead({ cageId: input.cageId, intentId: input.intentId, seq: h, leaseEpoch });
     nowDb = await db.nowDbMs();
   }
 
-  // A3 + A4: Atomically lease-fenced orphan PENDING purge at seq > h, then insert chunked <= 512 KiB legs
+  // A3 + A4: Atomically epoch+lease-fenced orphan PENDING purge at seq > h, then insert chunked <= 512 KiB legs
   let built: { legs: CustodyLegV1[]; newHeadHash: string } | null = null;
   let createdAt = 0;
 
   for (let dupAttempt = 0; dupAttempt < APPEND_A4_DUP_RETRIES; dupAttempt++) {
     if (dupAttempt > 0) {
       nowDb = await db.nowDbMs();
-      // Re-verify unexpired lease ownership after an A4 duplicate-key collision so expired stragglers abort cleanly
+      // Re-verify unexpired fenced lease ownership after an A4 duplicate-key collision so revoked stragglers abort cleanly
       const leaseStillValid = await db.query<{ seq: number }>(
-        'SELECT seq FROM cage_ledger_head WHERE cage_id = ? AND seq = ? AND lease_owner = ? AND lease_until >= ? LIMIT 1',
-        [input.cageId, h, input.intentId, nowDb],
+        'SELECT seq FROM cage_ledger_head WHERE cage_id = ? AND seq = ? AND lease_owner = ? AND lease_epoch = ? AND lease_until >= ? LIMIT 1',
+        [input.cageId, h, input.intentId, leaseEpoch, nowDb],
       );
       if (leaseStillValid.length !== 1) {
         throw new HotswapError('E_LEASE_LOST', `Lost or expired cage ledger lease on ${input.cageId} before A3/A4 retry`);
       }
     }
 
-    // A3 (INV-09e allowed: append.ts with commit_state = 'PENDING' + atomic EXISTS lease fence at exact seq=h).
+    // A3 (INV-09e allowed: append.ts with commit_state = 'PENDING' + atomic EXISTS epoch+lease fence at exact seq=h).
     // Skip on first pass when cage_ledger_head was just created in A1 (zero prior leases possible -> keeps cold cage == warm cage Class M1 budget).
     if (!(newlyCreatedHead && dupAttempt === 0)) {
       await db.execute(
-        "DELETE FROM custody_leg WHERE cage_id = ? AND seq > ? AND commit_state = 'PENDING' AND EXISTS (SELECT 1 FROM cage_ledger_head WHERE cage_id = ? AND seq = ? AND lease_owner = ? AND lease_until >= ?)",
-        [input.cageId, h, input.cageId, h, input.intentId, nowDb],
+        "DELETE FROM custody_leg WHERE cage_id = ? AND seq > ? AND commit_state = 'PENDING' AND EXISTS (SELECT 1 FROM cage_ledger_head WHERE cage_id = ? AND seq = ? AND lease_owner = ? AND lease_epoch = ? AND lease_until >= ?)",
+        [input.cageId, h, input.cageId, h, input.intentId, leaseEpoch, nowDb],
       );
     }
 
@@ -284,10 +286,10 @@ export async function appendCustodyBlock(
       break;
     }
     if (dupAttempt === APPEND_A4_DUP_RETRIES - 1) {
-      // Release lease before surfacing E_CONFLICT_BUSY so healthy writers are not stalled 15 s
+      // Release fenced lease before surfacing E_CONFLICT_BUSY so healthy writers are not stalled 15 s
       await db.execute(
-        'UPDATE cage_ledger_head SET lease_owner = NULL, lease_until = 0 WHERE cage_id = ? AND lease_owner = ?',
-        [input.cageId, input.intentId],
+        'UPDATE cage_ledger_head SET lease_owner = NULL, lease_until = 0 WHERE cage_id = ? AND lease_owner = ? AND lease_epoch = ?',
+        [input.cageId, input.intentId, leaseEpoch],
       );
       throw new HotswapError(
         'E_CONFLICT_BUSY',
@@ -323,9 +325,9 @@ export async function appendCustodyBlock(
     }
   }
 
-  // A5: Single atomic commit point
+  // A5: Single atomic commit point strictly fenced by monotonic `lease_epoch` (`ARM-2`, `AB-02`)
   const commitRes = await db.execute(
-    'UPDATE cage_ledger_head SET seq = ?, head_hash = ?, head_intent_id = ?, signed_root_b64 = ?, sig_key_id = ?, lease_owner = NULL, lease_until = 0, updated_at = ? WHERE cage_id = ? AND seq = ? AND lease_owner = ?',
+    'UPDATE cage_ledger_head SET seq = ?, head_hash = ?, head_intent_id = ?, signed_root_b64 = ?, sig_key_id = ?, lease_owner = NULL, lease_until = 0, updated_at = ? WHERE cage_id = ? AND seq = ? AND lease_owner = ? AND lease_epoch = ?',
     [
       nextSeq,
       finalBlock.newHeadHash,
@@ -336,10 +338,11 @@ export async function appendCustodyBlock(
       input.cageId,
       h,
       input.intentId,
+      leaseEpoch,
     ],
   );
   if (commitRes.affectedRows !== 1) {
-    throw new HotswapError('E_LEASE_LOST', `Lost cage ledger lease on ${input.cageId} at A5 commit point`);
+    throw new HotswapError('E_LEASE_LOST', `Lost fenced cage ledger lease (epoch=${leaseEpoch}) on ${input.cageId} at A5 commit point`);
   }
 
   if (options.crashAfterStep === 'A5') {
@@ -404,7 +407,7 @@ export async function resolveCanonicalIntentMap(
   canonicalBySeq: Map<number, string>;
 }> {
   const headRows = await db.query<CageLedgerHeadRow>(
-    'SELECT cage_id, seq, head_hash, head_intent_id, signed_root_b64, sig_key_id, lease_owner, lease_until, pruned_through_seq, pruned_anchor_hash, pruned_seal_id, updated_at, demo_batch_id FROM cage_ledger_head WHERE cage_id = ? LIMIT 1',
+    'SELECT cage_id, seq, head_hash, head_intent_id, signed_root_b64, sig_key_id, lease_owner, lease_until, lease_epoch, pruned_through_seq, pruned_anchor_hash, pruned_seal_id, updated_at, demo_batch_id FROM cage_ledger_head WHERE cage_id = ? LIMIT 1',
     [cageId],
   );
   const head = headRows[0] ?? null;

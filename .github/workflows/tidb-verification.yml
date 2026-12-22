@@ -1,0 +1,70 @@
+name: HOTSWAP-THERMAL Real TiDB & Formal Proof Verification (ARM-1)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  gates-and-formal-dst:
+    name: Quality Gates, BFS Model Check & 100k-Seed DST
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run gates
+      - name: Run 100,000-seed Deterministic Simulation + BFS Model Check
+        run: npx tsx tools/run-dst.ts --seeds=100000
+
+  real-tidb-lane:
+    name: Real TiDB 7.5 SQL Migration & Fenced Concurrency Lane (ARM-1)
+    runs-on: ubuntu-latest
+    services:
+      tidb:
+        image: pingcap/tidb:v7.5.1
+        ports:
+          - 4000:4000
+        options: >-
+          --health-cmd="curl -sf http://localhost:10080/status || exit 1"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Install ephemeral mysql2 client for TiDB wire probe (never bundled in Forge)
+        run: npm install --no-save mysql2
+      - name: Execute V001 + V002 Migrations & Live Concurrency Probes on Real TiDB
+        env:
+          TIDB_HOST: 127.0.0.1
+          TIDB_PORT: '4000'
+          TIDB_USER: root
+          TIDB_DATABASE: hotswap_ci
+        run: npx tsx tools/run-tidb-lane.ts
+
+  tla-tlc-model-check:
+    name: TLA+ TLC Exhaustive Model Check (HotswapProtocol.tla)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Download TLA+ tools & run TLC
+        working-directory: docs/formal
+        run: |
+          curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o /tmp/tla2tools.jar
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -config HotswapProtocol.cfg HotswapProtocol.tla

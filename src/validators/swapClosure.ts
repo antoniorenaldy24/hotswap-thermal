@@ -51,6 +51,8 @@ export interface ValidatorDeps {
 
 function formatOpenStateDetail(scanState: string): string {
   switch (scanState) {
+    case 'HOLD':
+      return 'HOLD — awaiting human approval (two-person rule)';
     case 'RESERVED':
       return 'awaiting pull/install scan';
     case 'PULLED_SCANNED':

@@ -2,6 +2,7 @@ export * from './ids';
 export * from './enums';
 export * from './compat';
 export * from './errors';
+export * from './ddlBounds';
 export * from './signals';
 export * from './solver';
 export * from './certificate';

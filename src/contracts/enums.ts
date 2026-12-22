@@ -141,6 +141,7 @@ export type AssignKind = z.infer<typeof AssignKindSchema>;
 
 export const SCAN_STATES = [
   'PLANNED',
+  'HOLD',
   'RESERVED',
   'PULLED_SCANNED',
   'INSTALLED_SCANNED',
@@ -175,6 +176,8 @@ export const ASSIGNMENT_REASONS = [
   'EXPEDITE_SUPERSEDED',
   'EXPEDITE_HANDED_OFF',
   'BAY_QUARANTINED_REPEAT_DOA',
+  'HOLD_EXPIRED',
+  'HOLD_REJECTED',
 ] as const;
 export const AssignmentReasonSchema = z.enum(ASSIGNMENT_REASONS);
 export type AssignmentReason = z.infer<typeof AssignmentReasonSchema>;
@@ -305,6 +308,22 @@ export const HINT_TYPES = [
   'CLEANUP_DONE',
   'LLM_DRAFT_READY',
   'INTEGRITY_FINDING',
+  'AGENT_CALL',
+  'DISPATCH_HOLD_CREATED',
+  'DISPATCH_APPROVED',
+  'DISPATCH_HOLD_EXPIRED',
 ] as const;
 export const HintTypeSchema = z.enum(HINT_TYPES);
 export type HintType = z.infer<typeof HintTypeSchema>;
+
+export const AGENT_CALL_SOURCES = ['MCP', 'ROVO', 'AUTOMATION', 'CONSOLE', 'UI'] as const;
+export const AgentCallSourceSchema = z.enum(AGENT_CALL_SOURCES);
+export type AgentCallSource = z.infer<typeof AgentCallSourceSchema>;
+
+export const AGENT_CALL_VERDICTS = ['ALLOWED', 'DENIED', 'ERROR', 'HOLD_CREATED'] as const;
+export const AgentCallVerdictSchema = z.enum(AGENT_CALL_VERDICTS);
+export type AgentCallVerdict = z.infer<typeof AgentCallVerdictSchema>;
+
+export const DISPATCH_APPROVAL_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED'] as const;
+export const DispatchApprovalStatusSchema = z.enum(DISPATCH_APPROVAL_STATUSES);
+export type DispatchApprovalStatus = z.infer<typeof DispatchApprovalStatusSchema>;

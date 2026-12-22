@@ -21,14 +21,22 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { z } from 'zod';
 import {
   CommitWaveInputSchema,
+  ExplainPlanInputSchema,
+  GetRunbookInputSchema,
   LotHealthInputSchema,
   MCP_TOOL_NAMES,
   NetboxChangesetInputSchema,
+  ParetoFrontierInputSchema,
   ParseNvidiaLogInputSchema,
   PlanWaveInputSchema,
+  ProveSerialInputSchema,
   ReportFaultInputSchema,
+  RequestDispatchInputSchema,
   ReserveSpareInputSchema,
+  SimulateCounterfactualInputSchema,
+  ThermalWhatIfInputSchema,
   VerifyCertificateInputSchema,
+  VerifyReceiptInputSchema,
   WhereIsSerialInputSchema,
   type McpToolName,
 } from '../../../../src/contracts/mcp';
@@ -46,6 +54,14 @@ const TOOL_SCHEMAS: Record<McpToolName, z.ZodTypeAny> = {
   'lot-health': LotHealthInputSchema,
   'verify-certificate': VerifyCertificateInputSchema,
   'netbox-changeset': NetboxChangesetInputSchema,
+  'request-dispatch': RequestDispatchInputSchema,
+  'explain-plan': ExplainPlanInputSchema,
+  'pareto-frontier': ParetoFrontierInputSchema,
+  'simulate-counterfactual': SimulateCounterfactualInputSchema,
+  'prove-serial': ProveSerialInputSchema,
+  'verify-receipt': VerifyReceiptInputSchema,
+  'thermal-whatif': ThermalWhatIfInputSchema,
+  'get-runbook': GetRunbookInputSchema,
 };
 
 const SAMPLE_TOOL_INPUTS: Record<McpToolName, Record<string, unknown>> = {
@@ -82,6 +98,39 @@ const SAMPLE_TOOL_INPUTS: Record<McpToolName, Record<string, unknown>> = {
   },
   'netbox-changeset': {
     sinceSeq: 0,
+  },
+  'request-dispatch': {
+    waveId: '01J00000000000000000000000',
+    planDigest: '0'.repeat(64),
+    holdMinutes: 30,
+  },
+  'explain-plan': {
+    waveId: '01J00000000000000000000000',
+    topN: 5,
+  },
+  'pareto-frontier': {
+    scopePath: 'H1',
+    spareCapMode: 'HARD_STALL',
+    maxPoints: 10,
+  },
+  'simulate-counterfactual': {
+    scopePath: 'H1',
+    spareCapMode: 'HARD_STALL',
+    trials: 1000,
+    horizonDays: 30,
+  },
+  'prove-serial': {
+    serial: 'DEMO-H200-90008',
+  },
+  'verify-receipt': {
+    receiptId: '01J00000000000000000000000',
+  },
+  'thermal-whatif': {
+    cduId: 'CDU-4',
+    horizonSec: 600,
+  },
+  'get-runbook': {
+    uri: 'hotswap://runbooks/certified-swap',
   },
 };
 

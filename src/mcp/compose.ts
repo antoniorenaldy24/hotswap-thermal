@@ -6,6 +6,7 @@
  * - Background enqueueing goes EXCLUSIVELY through audited `src/app/jobs/enqueueFromMcp.ts`
  *   (NEVER imports `@forge/events` or `src/platform/queue.ts`).
  */
+import type { AgentCallSource } from '../contracts/enums';
 import { generateUlid, type PrngPort } from '../core/ulid';
 import { DbClient } from '../db/client';
 import { enqueueFromMcp, type McpQueuePushLike } from '../app/jobs/enqueueFromMcp';
@@ -36,8 +37,8 @@ export interface McpRuntimeDeps {
   prng: PrngPort;
   nowMs: () => number;
   newRequestId: () => string;
-  /** Distinguishes external MCP/Rovo calls from in-app MCP Console calls (`05` §6.8 capability banner). */
-  source: 'MCP' | 'CONSOLE';
+  /** Distinguishes external MCP/Rovo/Automation calls from in-app Console/UI calls (`05` §6.8, `X8` ATC). */
+  source: AgentCallSource;
 }
 
 function isForgeInvocationContext(candidate: unknown): boolean {

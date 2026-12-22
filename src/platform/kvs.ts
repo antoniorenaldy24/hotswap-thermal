@@ -47,6 +47,8 @@ export const AppConfigV1Schema = z.object({
   bridgeActiveKeyId: z.string().min(1).max(64).optional(),
   driftDeltasViaMcpOnlyConfirmed: z.boolean().default(false),
   rovoDisabledOverride: z.boolean().default(false),
+  dispatchHoldTtlMin: z.number().int().min(5).max(1440).default(30),
+  singleAdminDemoMode: z.boolean().default(false),
 });
 export type AppConfigV1 = z.infer<typeof AppConfigV1Schema>;
 
@@ -248,23 +250,44 @@ export interface KvsSignerPort {
   signRoot(payload: Uint8Array): Promise<{ sigB64: string; keyId: string } | null>;
   signCustodySealPayload(payload: Uint8Array): Promise<{ keyId: string; signatureB64: string } | null>;
   signNetboxBundle(bundleSha256Hex: string): Promise<{ keyId: string; signatureB64: string } | null>;
+  /** Signs `HOTSWAP-AGENT-RECEIPT-v1` payloads using active custody Ed25519 key (<= 1 KVS read via per-invocation cache, I-MCP-3). */
+  signAgentReceipt(payload: Uint8Array): Promise<{ keyId: string; signatureB64: string } | null>;
 }
 
 /**
- * Creates a fail-graceful Ed25519 signer backed by KVS secrets (`02` §3.5, `06` §7.5).
- * When KVS is unavailable or no key is provisioned, `signRoot` returns `null` so `P-APPEND` commits
- * `UNSIGNED` without losing custody liveness (reaper backfills later).
+ * Creates a fail-graceful Ed25519 signer backed by KVS secrets (`02` §3.5, `06` §7.5, `I-MCP-3`).
+ * Caches active custody private key per invocation instance so signing receipts adds at most 1 KVS read.
  */
 export function createKvsSigner(port: KvsPort): KvsSignerPort {
+  let cachedCustodyKey: { keyId: string; priv: string } | null | undefined;
+
+  const loadCustodyKey = async (): Promise<{ keyId: string; priv: string } | null> => {
+    if (cachedCustodyKey !== undefined) return cachedCustodyKey;
+    try {
+      const cfg = await getAppConfigV1(port);
+      const keyId = cfg?.custodyActiveKeyId;
+      if (!keyId) {
+        cachedCustodyKey = null;
+        return null;
+      }
+      const priv = await port.getSecret<string>(custodyPrivateSecretKey(keyId));
+      if (typeof priv !== 'string' || priv.length === 0) {
+        cachedCustodyKey = null;
+        return null;
+      }
+      cachedCustodyKey = { keyId, priv };
+      return cachedCustodyKey;
+    } catch {
+      return null;
+    }
+  };
+
   return {
     async signRoot(payload) {
       try {
-        const cfg = await getAppConfigV1(port);
-        const keyId = cfg?.custodyActiveKeyId;
-        if (!keyId) return null;
-        const priv = await port.getSecret<string>(custodyPrivateSecretKey(keyId));
-        if (typeof priv !== 'string' || priv.length === 0) return null;
-        return { keyId, sigB64: signEd25519(priv, payload) };
+        const k = await loadCustodyKey();
+        if (!k) return null;
+        return { keyId: k.keyId, sigB64: signEd25519(k.priv, payload) };
       } catch {
         return null;
       }
@@ -272,12 +295,19 @@ export function createKvsSigner(port: KvsPort): KvsSignerPort {
 
     async signCustodySealPayload(payload) {
       try {
-        const cfg = await getAppConfigV1(port);
-        const keyId = cfg?.custodyActiveKeyId;
-        if (!keyId) return null;
-        const priv = await port.getSecret<string>(custodyPrivateSecretKey(keyId));
-        if (typeof priv !== 'string' || priv.length === 0) return null;
-        return { keyId, signatureB64: signEd25519(priv, payload) };
+        const k = await loadCustodyKey();
+        if (!k) return null;
+        return { keyId: k.keyId, signatureB64: signEd25519(k.priv, payload) };
+      } catch {
+        return null;
+      }
+    },
+
+    async signAgentReceipt(payload) {
+      try {
+        const k = await loadCustodyKey();
+        if (!k) return null;
+        return { keyId: k.keyId, signatureB64: signEd25519(k.priv, payload) };
       } catch {
         return null;
       }

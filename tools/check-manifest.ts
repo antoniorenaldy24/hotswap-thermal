@@ -108,8 +108,8 @@ export function auditManifest(repoRoot: string): ManifestAuditResult {
         typeof t === 'string' ? t : String((t as Record<string, unknown>).action ?? (t as Record<string, unknown>).key),
       );
     }
-    if (mcpActions.length !== 9) {
-      errors.push(`Expected 9 actions on rovo:mcp, found ${mcpActions.length}`);
+    if (mcpActions.length !== MCP_TOOL_NAMES.length) {
+      errors.push(`Expected ${MCP_TOOL_NAMES.length} actions on rovo:mcp, found ${mcpActions.length}`);
     }
   }
 
@@ -148,19 +148,24 @@ export function auditManifest(repoRoot: string): ManifestAuditResult {
     }
   }
 
-  // 7. Functions exist on disk (18 handlers)
+  // 7. Functions exist on disk (9 core + MCP_TOOL_NAMES.length handlers = 26)
   const functions = Array.isArray(modules.function)
     ? (modules.function as Array<Record<string, unknown>>)
     : [];
-  if (functions.length !== 18) {
-    errors.push(`Expected 18 functions in manifest.yml, found ${functions.length}`);
+  const expectedFunctions = 9 + MCP_TOOL_NAMES.length;
+  if (functions.length !== expectedFunctions) {
+    errors.push(`Expected ${expectedFunctions} functions in manifest.yml, found ${functions.length}`);
   }
   for (const fn of functions) {
+    const fnKey = String(fn.key ?? '');
+    if (fnKey.length > 23) {
+      errors.push(`Forge limit violation: function key '${fnKey}' exceeds 23 characters (${fnKey.length})`);
+    }
     const handler = String(fn.handler ?? '');
     const modulePart = handler.split('.')[0] ?? '';
     const tsPath = path.join(repoRoot, 'src', `${modulePart}.ts`);
     if (!fs.existsSync(tsPath)) {
-      errors.push(`Function '${String(fn.key)}' handler '${handler}' missing source file ${path.relative(repoRoot, tsPath)}`);
+      errors.push(`Function '${fnKey}' handler '${handler}' missing source file ${path.relative(repoRoot, tsPath)}`);
     }
   }
 

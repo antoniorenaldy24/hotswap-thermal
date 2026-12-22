@@ -672,6 +672,21 @@ export async function submitPortalScan(
     nowDbMs: nowDb,
     demoBatchId: ctx.demo_batch_id,
     crashAfterStep: deps.crashAfterStep,
+    projectionSpec: {
+      kind: 'PORTAL_SWAP',
+      waveId: params.waveId,
+      slotPath,
+      attempt: Number(ctx.attempt),
+      nextScanState,
+      nextSlotState,
+      nextInstalledSn,
+      pulledSerial: pulledNorm ?? null,
+      installedSerial: installedNorm ?? null,
+      substitutionOf,
+      verifyNow,
+      verifyEvidence,
+      actorAaid: params.actorAaid,
+    },
     onProjections: async (appendRes) => {
       // M5.1: Update topo_slot (strict CAS check, M3)
       const slotUpdated = await casUpdateSlotState(db, {
@@ -1209,6 +1224,13 @@ export async function reportPortalDoa(
       signer: deps.signer,
       nowDbMs: nowDb,
       demoBatchId: ctx.demo_batch_id,
+      projectionSpec: {
+        kind: 'DOA_PULL',
+        waveId: params.waveId,
+        slotPath: params.slotPath,
+        attempt: Number(ctx.attempt),
+        isRepeatDoa,
+      },
       onProjections: async (appendRes) => {
         // Custody block A5 + M4 unlock have committed; NEVER revert swap_assignment back to INSTALLED_SCANNED after this point!
         custodyCommitted = true;
@@ -1632,6 +1654,21 @@ export async function approveCrossCageSubstitution(
     signer: deps.signer,
     nowDbMs: nowDb,
     demoBatchId: ctx.demo_batch_id,
+    projectionSpec: {
+      kind: 'PORTAL_SWAP',
+      waveId: params.waveId,
+      slotPath: params.slotPath,
+      attempt: Number(ctx.attempt),
+      nextScanState: 'INSTALLED_SCANNED',
+      nextSlotState: 'SWAP_IN_PROGRESS',
+      nextInstalledSn: actualSerial,
+      pulledSerial,
+      installedSerial: actualSerial,
+      substitutionOf: assignedSerial,
+      verifyNow: false,
+      verifyEvidence: null,
+      actorAaid: params.actorAaid,
+    },
     onProjections: async (appendRes) => {
       const slotUpd = await casUpdateSlotState(db, {
         slotPath: params.slotPath,

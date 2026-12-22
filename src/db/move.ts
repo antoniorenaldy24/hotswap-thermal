@@ -11,11 +11,12 @@
  * - M6: `UPDATE move_intent SET status = 'DONE'`.
  */
 import type { MoveItemV1 } from '../contracts/custody';
-import type { CoolingClass, CustodyChannel, MoveKind } from '../contracts/enums';
+import type { CoolingClass, CustodyChannel, MoveKind, ScanState, SlotState, VerifyEvidence } from '../contracts/enums';
 import { HotswapError } from '../contracts/errors';
 import { shardOf, type ShardRoutingContext } from '../core/custody/shardRouter';
 import type { BlockMoveSpec } from '../core/custodyCrypto';
-import { compareAscii } from '../core/ports';
+import { canonicalizeJson } from '../core/jcs';
+import { compareAscii, sha256Hex } from '../core/ports';
 import {
   appendCustodyBlock,
   isIntentCommitted,
@@ -29,6 +30,7 @@ import {
   type DbClient,
   type SqlPrimitive,
 } from './client';
+import { tryTransitionWaveToVerified } from './waveRepo';
 
 export interface GenesisSerialMetadata {
   gpuUuid: string | null;
@@ -47,9 +49,42 @@ export interface MoveExecutionItem extends MoveItemV1 {
   genesis?: GenesisSerialMetadata;
 }
 
+export type MoveProjectionSpec =
+  | {
+      kind: 'WAVE_RESERVE';
+      waveId: string;
+      slotPaths: string[];
+    }
+  | {
+      kind: 'PORTAL_SWAP';
+      waveId: string;
+      slotPath: string;
+      attempt: number;
+      nextScanState: ScanState;
+      nextSlotState: SlotState;
+      nextInstalledSn: string | null;
+      pulledSerial: string | null;
+      installedSerial: string | null;
+      substitutionOf: string | null;
+      verifyNow: boolean;
+      verifyEvidence: VerifyEvidence | null;
+      actorAaid: string;
+    }
+  | {
+      kind: 'DOA_PULL';
+      waveId: string;
+      slotPath: string;
+      attempt: number;
+      isRepeatDoa: boolean;
+    };
+
 export interface StoredMoveIntentPayload {
   channel: CustodyChannel;
   items: MoveExecutionItem[];
+  /** Optional M5 projection specification persisted inside `move_intent.items_json` for complete roll-forward (`ARM-2`, `AGY-B B2`). */
+  projection?: MoveProjectionSpec;
+  /** Canonical digest binding `client_request_id` replays to the exact requested items (`ARM-11`). */
+  payloadDigest?: string;
 }
 
 export interface ExecuteMoveInput {
@@ -67,11 +102,185 @@ export interface ExecuteMoveInput {
   leaseMs?: number;
   /** Optional caller-supplied DB epoch ms to share one `NOW(3)` query per invocation (Class M1 budget). */
   nowDbMs?: number;
+  /** Optional deterministic M5 projection spec persisted inside `move_intent` for crash-complete reaper roll-forward (`ARM-2`). */
+  projectionSpec?: MoveProjectionSpec;
   /** Optional M5 projection callback executed after M4 unlock and before M6 DONE. */
   onProjections?: (appendRes: AppendBlockResult, nowDb: number) => Promise<void>;
   /** Test-only fault injection hook for crash-recovery testing (`T-CONC-03`, `T-CONC-12`). */
   crashAfterStep?: 'M1' | 'M2' | 'A4' | 'A5' | 'M4';
   appendOptions?: Omit<AppendBlockOptions, 'signer' | 'leaseMs' | 'crashAfterStep' | 'nowDbMs'>;
+}
+
+export function computeMovePayloadDigest(
+  kind: MoveKind,
+  cageId: string,
+  sortedItems: readonly MoveExecutionItem[],
+): string {
+  return sha256Hex(
+    canonicalizeJson({
+      kind,
+      cageId,
+      items: sortedItems.map((it) => ({
+        serial: it.serial,
+        fromState: it.fromState,
+        toState: it.toState,
+        fromLoc: it.fromLoc,
+        toLoc: it.toLoc,
+        eventType: it.eventType,
+      })),
+    }),
+  );
+}
+
+/**
+ * Idempotent M5 projection rebuilder executed during P-REAPER roll-forward (`ARM-2`, `AGY-B B2`).
+ * Guarantees that a crash after A5 or M4 leaves the EXACT same `topo_slot`, `swap_assignment`,
+ * and `swap_wave` end state as a crash-free run (zero wedged waves or stale `RESERVED` rows).
+ */
+export async function reprojectFromLedger(
+  db: DbClient,
+  params: {
+    intentId: string;
+    cageId: string;
+    seq: number;
+    waveId?: string | null;
+    payload: StoredMoveIntentPayload;
+    nowDb: number;
+  },
+): Promise<{ projectionsApplied: number; waveVerified: boolean }> {
+  let projectionsApplied = 0;
+  let waveVerified = false;
+  const proj = params.payload.projection;
+
+  if (proj?.kind === 'WAVE_RESERVE') {
+    if (proj.slotPaths.length > 0) {
+      const aRes = await db.execute(
+        `UPDATE swap_assignment SET scan_state = 'RESERVED', version = version + 1 WHERE wave_id = ? AND attempt = 0 AND slot_path IN ${buildInPlaceholders(proj.slotPaths.length)} AND scan_state = 'PLANNED'`,
+        [proj.waveId, ...proj.slotPaths],
+      );
+      projectionsApplied += aRes.affectedRows;
+      const sRes = await db.execute(
+        `UPDATE topo_slot SET slot_state = 'SWAP_IN_PROGRESS', version = version + 1, updated_at = ? WHERE slot_path IN ${buildInPlaceholders(proj.slotPaths.length)} AND claim_wave_id = ? AND slot_state = 'FAULTED'`,
+        [params.nowDb, ...proj.slotPaths, proj.waveId],
+      );
+      projectionsApplied += sRes.affectedRows;
+    }
+    return { projectionsApplied, waveVerified };
+  }
+
+  if (proj?.kind === 'PORTAL_SWAP') {
+    if (proj.verifyNow) {
+      const sRes = await db.execute(
+        "UPDATE topo_slot SET slot_state = 'HEALTHY', installed_sn = ?, claim_wave_id = CASE WHEN claim_wave_id = ? THEN NULL ELSE claim_wave_id END, version = version + 1, updated_at = ? WHERE slot_path = ? AND (installed_sn IS NULL OR installed_sn <> ? OR slot_state <> 'HEALTHY' OR claim_wave_id = ?)",
+        [proj.nextInstalledSn, proj.waveId, params.nowDb, proj.slotPath, proj.nextInstalledSn, proj.waveId],
+      );
+      projectionsApplied += sRes.affectedRows;
+    } else if (proj.nextSlotState === 'EMPTY') {
+      const sRes = await db.execute(
+        "UPDATE topo_slot SET slot_state = 'EMPTY', installed_sn = NULL, version = version + 1, updated_at = ? WHERE slot_path = ? AND (installed_sn IS NOT NULL OR slot_state <> 'EMPTY')",
+        [params.nowDb, proj.slotPath],
+      );
+      projectionsApplied += sRes.affectedRows;
+    } else {
+      const sRes = await db.execute(
+        'UPDATE topo_slot SET slot_state = ?, installed_sn = ?, version = version + 1, updated_at = ? WHERE slot_path = ? AND (installed_sn IS NULL OR installed_sn <> ? OR slot_state <> ?)',
+        [
+          proj.nextSlotState,
+          proj.nextInstalledSn,
+          params.nowDb,
+          proj.slotPath,
+          proj.nextInstalledSn,
+          proj.nextSlotState,
+        ],
+      );
+      projectionsApplied += sRes.affectedRows;
+    }
+
+    const aRes = await db.execute(
+      "UPDATE swap_assignment SET scan_state = ?, pulled_serial_scanned = COALESCE(?, pulled_serial_scanned), installed_serial_scanned = COALESCE(?, installed_serial_scanned), substitution_of = COALESCE(?, substitution_of), scanned_by = COALESCE(scanned_by, ?), pull_intent_id = COALESCE(?, pull_intent_id), custody_intent_id = COALESCE(?, custody_intent_id), installed_at = CASE WHEN ? > 0 AND installed_at = 0 THEN ? ELSE installed_at END, verified_at = CASE WHEN ? > 0 AND verified_at = 0 THEN ? ELSE verified_at END, verify_evidence = COALESCE(?, verify_evidence), version = version + 1 WHERE wave_id = ? AND slot_path = ? AND attempt = ? AND scan_state IN ('RESERVED', 'PULLED_SCANNED', 'EXCEPTION')",
+      [
+        proj.nextScanState,
+        proj.pulledSerial,
+        proj.installedSerial,
+        proj.substitutionOf,
+        proj.actorAaid,
+        proj.pulledSerial ? params.intentId : null,
+        proj.installedSerial ? params.intentId : null,
+        proj.installedSerial ? params.nowDb : 0,
+        params.nowDb,
+        proj.verifyNow ? params.nowDb : 0,
+        params.nowDb,
+        proj.verifyEvidence,
+        proj.waveId,
+        proj.slotPath,
+        proj.attempt,
+      ],
+    );
+    projectionsApplied += aRes.affectedRows;
+
+    if (proj.verifyNow) {
+      const wRes = await tryTransitionWaveToVerified(db, proj.waveId, { nowDbMs: params.nowDb });
+      waveVerified = wRes.transitioned;
+    }
+    return { projectionsApplied, waveVerified };
+  }
+
+  if (proj?.kind === 'DOA_PULL') {
+    if (proj.isRepeatDoa) {
+      const sRes = await db.execute(
+        "UPDATE topo_slot SET slot_state = 'FAULTED', installed_sn = NULL, claim_wave_id = NULL, bay_state = CASE WHEN bay_state = 'OK' THEN 'QUARANTINED' ELSE bay_state END, bay_reason = CASE WHEN bay_state = 'OK' THEN 'REPEAT_DOA' ELSE bay_reason END, version = version + 1, updated_at = ? WHERE slot_path = ? AND (slot_state <> 'FAULTED' OR installed_sn IS NOT NULL OR claim_wave_id IS NOT NULL OR bay_state = 'OK')",
+        [params.nowDb, proj.slotPath],
+      );
+      projectionsApplied += sRes.affectedRows;
+    } else {
+      const sRes = await db.execute(
+        "UPDATE topo_slot SET slot_state = 'FAULTED', installed_sn = NULL, version = version + 1, updated_at = ? WHERE slot_path = ? AND (slot_state <> 'FAULTED' OR installed_sn IS NOT NULL)",
+        [params.nowDb, proj.slotPath],
+      );
+      projectionsApplied += sRes.affectedRows;
+    }
+    const aRes = await db.execute(
+      "UPDATE swap_assignment SET scan_state = 'FAILED_DOA', version = version + 1 WHERE wave_id = ? AND slot_path = ? AND attempt = ? AND scan_state = 'INSTALLED_SCANNED'",
+      [proj.waveId, proj.slotPath, proj.attempt],
+    );
+    projectionsApplied += aRes.affectedRows;
+    return { projectionsApplied, waveVerified };
+  }
+
+  // Fallback ledger derivation for intents persisted without explicit `projection` metadata
+  const installedBySlot = new Map<string, string>();
+  const pulledSlots = new Set<string>();
+  for (const item of params.payload.items) {
+    if (item.toLoc.startsWith('slot:')) {
+      installedBySlot.set(item.toLoc.slice(5), item.serial);
+    } else if (item.fromLoc.startsWith('slot:')) {
+      pulledSlots.add(item.fromLoc.slice(5));
+    }
+  }
+  for (const [slotPath, serial] of installedBySlot) {
+    const sRes = await db.execute(
+      "UPDATE topo_slot SET installed_sn = ?, slot_state = CASE WHEN slot_state IN ('FAULTED', 'EMPTY') THEN 'SWAP_IN_PROGRESS' ELSE slot_state END, version = version + 1, updated_at = ? WHERE slot_path = ? AND (installed_sn IS NULL OR installed_sn <> ?)",
+      [serial, params.nowDb, slotPath, serial],
+    );
+    projectionsApplied += sRes.affectedRows;
+    if (params.waveId) {
+      const aRes = await db.execute(
+        "UPDATE swap_assignment SET scan_state = 'INSTALLED_SCANNED', installed_serial_scanned = COALESCE(installed_serial_scanned, ?), custody_intent_id = COALESCE(custody_intent_id, ?), installed_at = CASE WHEN installed_at = 0 THEN ? ELSE installed_at END, version = version + 1 WHERE wave_id = ? AND slot_path = ? AND scan_state IN ('RESERVED', 'PULLED_SCANNED')",
+        [serial, params.intentId, params.nowDb, params.waveId, slotPath],
+      );
+      projectionsApplied += aRes.affectedRows;
+    }
+  }
+  for (const slotPath of pulledSlots) {
+    if (installedBySlot.has(slotPath)) continue;
+    const sRes = await db.execute(
+      "UPDATE topo_slot SET installed_sn = NULL, slot_state = CASE WHEN slot_state = 'SWAP_IN_PROGRESS' THEN 'EMPTY' ELSE slot_state END, version = version + 1, updated_at = ? WHERE slot_path = ? AND installed_sn IS NOT NULL",
+      [params.nowDb, slotPath],
+    );
+    projectionsApplied += sRes.affectedRows;
+  }
+
+  return { projectionsApplied, waveVerified };
 }
 
 export interface ExecuteMoveResult {
@@ -175,9 +384,12 @@ export async function executeCustodyMove(
   const targetCageId = shardOf(sortedItems, input.routingContext);
 
   const nowDb = input.nowDbMs ?? (await db.nowDbMs());
+  const payloadDigest = computeMovePayloadDigest(input.kind, targetCageId, sortedItems);
   const payloadJson = JSON.stringify({
     channel: input.channel,
     items: sortedItems,
+    ...(input.projectionSpec ? { projection: input.projectionSpec } : {}),
+    payloadDigest,
   } satisfies StoredMoveIntentPayload);
 
   // M1: Insert move_intent (idempotent replay on duplicate client_request_id)
@@ -207,13 +419,34 @@ export async function executeCustodyMove(
     }
     const existing = await db.query<{
       intent_id: string;
+      kind: MoveKind;
       cage_id: string;
+      items_json: string;
       status: string;
     }>(
-      'SELECT intent_id, cage_id, status FROM move_intent WHERE client_request_id = ? LIMIT 1',
+      'SELECT intent_id, kind, cage_id, items_json, status FROM move_intent WHERE client_request_id = ? LIMIT 1',
       [input.clientRequestId],
     );
     const prev = existing[0];
+    if (prev) {
+      // ARM-11: Bind P-MOVE replays strictly to the canonical digest of the original payload
+      let prevDigest: string | null;
+      try {
+        const parsedPrev = JSON.parse(String(prev.items_json)) as StoredMoveIntentPayload;
+        prevDigest =
+          parsedPrev.payloadDigest ??
+          computeMovePayloadDigest(prev.kind, String(prev.cage_id), parsedPrev.items ?? []);
+      } catch {
+        prevDigest = null;
+      }
+      if (prevDigest !== null && prevDigest !== payloadDigest) {
+        throw new HotswapError(
+          'E_CONFLICT_CAS',
+          `client_request_id=${input.clientRequestId} already bound to a different P-MOVE payload`,
+          { existingIntentId: prev.intent_id },
+        );
+      }
+    }
     if (prev && (prev.status === 'DONE' || prev.status === 'ROLLED_FORWARD')) {
       const commitInfo = await isIntentCommitted(db, prev.cage_id, prev.intent_id);
       const seq = commitInfo.seq ?? 0;
@@ -432,14 +665,40 @@ export async function executeCustodyMove(
   }
 
   // M4: Single-statement batched unlock (reuses appendRes.createdAt -> 0 extra NOW(3) round-trips!)
+  // ARM-2: Verify exact affectedRows === sortedItems.length (zero extra SQL on happy path; verifies roll-forward idempotency on shortfall)
   const commitTs = appendRes.createdAt;
-  await executeBatchedUnlockM4(db, {
+  const expectedCustodyRef = `${targetCageId}:${appendRes.seq}`;
+  const unlockedRows = await executeBatchedUnlockM4(db, {
     intentId: input.intentId,
     cageId: targetCageId,
     seq: appendRes.seq,
     items: sortedItems,
     nowDb: commitTs,
   });
+  if (unlockedRows !== sortedItems.length) {
+    const allSerials = sortedItems.map((it) => it.serial);
+    const checkRows = await db.queryLimited<{
+      serial: string;
+      pending_intent: string | null;
+      last_custody_ref: string | null;
+    }>(
+      `SELECT serial, pending_intent, last_custody_ref FROM serial_unit WHERE serial IN ${buildInPlaceholders(allSerials.length)} LIMIT ?`,
+      allSerials,
+      allSerials.length,
+    );
+    const allAlreadyRolledForward =
+      checkRows.length === sortedItems.length &&
+      checkRows.every(
+        (r) => r.pending_intent === null && String(r.last_custody_ref ?? '') === expectedCustodyRef,
+      );
+    if (!allAlreadyRolledForward) {
+      throw new HotswapError(
+        'E_CONFLICT_CAS',
+        `P-MOVE M4 unlock shortfall on intent ${input.intentId}: expected ${sortedItems.length}, unlocked ${unlockedRows}`,
+        { expected: sortedItems.length, unlocked: unlockedRows, intentId: input.intentId },
+      );
+    }
+  }
 
   if (input.crashAfterStep === 'M4') {
     throw new HotswapError('E_INTERNAL', 'Injected crash after P-MOVE M4');

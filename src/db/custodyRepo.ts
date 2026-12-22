@@ -85,7 +85,7 @@ export async function getCageLedgerHead(
   cageId: string,
 ): Promise<CageLedgerHeadRow | null> {
   const rows = await db.query<CageLedgerHeadRow>(
-    'SELECT cage_id, seq, head_hash, head_intent_id, signed_root_b64, sig_key_id, lease_owner, lease_until, pruned_through_seq, pruned_anchor_hash, pruned_seal_id, updated_at, demo_batch_id FROM cage_ledger_head WHERE cage_id = ? LIMIT 1',
+    'SELECT cage_id, seq, head_hash, head_intent_id, signed_root_b64, sig_key_id, lease_owner, lease_until, lease_epoch, pruned_through_seq, pruned_anchor_hash, pruned_seal_id, updated_at, demo_batch_id FROM cage_ledger_head WHERE cage_id = ? LIMIT 1',
     [cageId],
   );
   return rows[0] ?? null;
