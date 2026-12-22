@@ -139,19 +139,10 @@ export async function initForgeEnvironment(options: { forceDark?: boolean } = {}
     // Fallback gracefully in local dev or test runners outside Forge iframe
   }
 
-  // Enable host theme tokens for Issue Panel, Admin Page, and Portal (`05` §6.1)
-  if (!options.forceDark) {
-    try {
-      if (mock?.enableTheme) {
-        await mock.enableTheme();
-      } else {
-        await (await loadForgeBridge()).view.theme.enable();
-      }
-    } catch {
-      // Strict CSP fallback: our external tokens.css [data-hs-theme] tokens remain complete
-    }
-  }
-
+  // Do NOT call `view.theme.enable()`: Forge's theming bridge injects an inline `<style>` tag
+  // for `--ds-*` tokens, which triggers a `style-src 'self'` CSP violation under zero-`unsafe-inline`
+  // strict Forge CSP. Our external `tokens.css` defines complete `[data-hs-theme="dark"|"light"]`
+  // palettes driven directly from `ctx.theme.colorMode` (`05` §6.1, `UI-D8`).
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.hsTheme = options.forceDark ? 'dark' : colorMode;
   }

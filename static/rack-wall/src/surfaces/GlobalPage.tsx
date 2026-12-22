@@ -1173,7 +1173,12 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
           </OverflowMenu>
 
           {cspViolations.length > 0 && (
-            <span class="hs-csp-chip" role="alert" data-testid="csp-violation-chip">
+            <span
+              class="hs-csp-chip"
+              role="alert"
+              title={cspViolations.map((v) => `${v.directive}: ${v.blockedUri}`).join(' | ')}
+              data-testid="csp-violation-chip"
+            >
               CSP {cspViolations.length}
             </span>
           )}
