@@ -470,6 +470,10 @@ export async function handleNetboxAck(
   const queue = deps?.queue ?? createForgeQueuePort();
   const prng = deps?.prng ?? createCryptoPrngPort();
   const rawBody = typeof req.body === 'string' ? req.body : '';
+  // Guard below @forge/events 200 KiB hard payload limit so oversized ACKs fail fast with 400 invalid, not 503 busy
+  if (Buffer.byteLength(rawBody, 'utf8') > 190_000) {
+    return { outputKey: 'invalid' };
+  }
 
   try {
     const auth = await verifyWebtriggerHeadersAndNonce({

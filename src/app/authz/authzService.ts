@@ -289,6 +289,7 @@ export class AuthzSession {
     db: DbClient,
     issueKey: string,
     waveId: string,
+    callerAccountId?: string,
   ): Promise<PortalAuthzContext> {
     const access = await this.jira.checkPortalRequestAccess(issueKey).catch(() => ({
       ok: false as const,
@@ -308,15 +309,24 @@ export class AuthzSession {
       );
     }
 
-    const me = await this.jira.getMyself().catch(() => ({ ok: false as const, status: 502, accountId: undefined }));
-    if (!me.ok || !me.accountId) {
-      throw new HotswapError('E_AUTHZ_CHECK_FAILED', 'Jira /myself check failed for portal caller');
+    // Prefer Forge-injected `req.context.accountId` because unlicensed JSM portal customers
+    // frequently receive 403 Forbidden from `asUser GET /rest/api/3/myself`.
+    let accountId =
+      typeof callerAccountId === 'string' && callerAccountId.trim().length > 0
+        ? callerAccountId.trim()
+        : undefined;
+    if (!accountId) {
+      const me = await this.jira.getMyself().catch(() => ({ ok: false as const, status: 502, accountId: undefined }));
+      if (!me.ok || !me.accountId) {
+        throw new HotswapError('E_AUTHZ_CHECK_FAILED', 'Jira /myself check failed for portal caller');
+      }
+      accountId = me.accountId;
     }
 
     const { waveCages, remoteHandsAaids } = await computeWaveRemoteHands(db, waveId);
-    if (remoteHandsAaids.includes(me.accountId)) {
+    if (remoteHandsAaids.includes(accountId)) {
       return {
-        accountId: me.accountId,
+        accountId,
         issueKey,
         waveId,
         isLicensedAgentPreview: false,
@@ -324,7 +334,7 @@ export class AuthzSession {
       };
     }
 
-    // Fallback: licensed agent previewing (`EDIT_ISSUES` on ops project)
+    // Fallback: licensed agent previewing (`EDIT_ISSUES` on ops project AND Stage-B `waveCages(W)`)
     const cfg = await getAppConfigV1(this.kvs).catch(() => null);
     if (cfg?.opsProjectKey) {
       const perm = await this.jira.getMyPermissions(['EDIT_ISSUES'], cfg.opsProjectKey).catch(() => ({
@@ -333,8 +343,11 @@ export class AuthzSession {
         permissions: {} as Record<string, { havePermission: boolean }>,
       }));
       if (perm.ok && perm.permissions.EDIT_ISSUES?.havePermission) {
+        if (waveCages.length > 0) {
+          await this.checkStageBWave(db, waveId, 'EDIT_ISSUES', 'REQUIRE_ALL');
+        }
         return {
-          accountId: me.accountId,
+          accountId,
           issueKey,
           waveId,
           isLicensedAgentPreview: true,

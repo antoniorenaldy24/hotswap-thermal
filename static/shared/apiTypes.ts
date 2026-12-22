@@ -40,6 +40,7 @@ export interface BootstrapResponse {
   ok: boolean;
   configured: boolean;
   opsProjectKey: string | null;
+  serviceDeskId?: string | null;
   jsmAvailable?: boolean;
   rovoDisabledOverride?: boolean;
   halls?: string[];
@@ -393,6 +394,7 @@ export interface CaptainAskResponse {
 export interface TabShellProps {
   hall: string;
   opsProjectKey: string | null;
+  serviceDeskId?: string | null;
   jsmAvailable?: boolean;
   canEdit?: boolean;
   isAdmin?: boolean;

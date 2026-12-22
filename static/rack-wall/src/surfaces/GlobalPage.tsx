@@ -540,10 +540,17 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
       setSolving(true);
       setLoadError(null);
       try {
-        const res = await invokeResolver<SolvePlanResponse>('solve', {
+        const res = await invokeResolver<SolvePlanResponse & { asyncJobId?: string; message?: string }>('solve', {
           ...(scopePath ? { scopePath } : {}),
           mode: bootstrap?.spareCapMode ?? 'HARD_STALL',
         });
+        if (res.asyncJobId) {
+          setLogCommitNotice(
+            res.message ??
+              `Large solve (>64 open faults) queued asynchronously (job ${res.asyncJobId.slice(0, 10)}). Refresh in a moment to view the certified plan.`,
+          );
+          return;
+        }
         setPlan(res);
         setArrowMode('BOTH');
         setDrawerMode('PLAN');
@@ -1329,27 +1336,23 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
               <div class="hs-col-lg">
                 <h2 class="hs-title">No hall data yet.</h2>
                 <p class="hs-lead">
-                  {bootstrap?.permissions?.ADMINISTER
-                    ? 'Seed the 2,048-GPU demo hall in Setup. It takes about 90 seconds.'
-                    : 'Ask a Jira admin to run HOTSWAP-THERMAL Setup.'}
+                  Seed the 2,048-GPU demo hall in Setup (Jira admins only). It takes about 90 seconds.
                 </p>
                 <div class="hs-row-wrap">
-                  {bootstrap?.permissions?.ADMINISTER && (
-                    <button
-                      type="button"
-                      class="hs-btn hs-btn-primary"
-                      onClick={() =>
-                        void navigateToForgeModule('hotswap-admin').then((ok) => {
-                          if (!ok) {
-                            setSetupNavHint('Open Jira Settings → Apps → HOTSWAP-THERMAL Setup.');
-                          }
-                        })
-                      }
-                      data-testid="btn-open-setup"
-                    >
-                      Open setup
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    class="hs-btn hs-btn-primary"
+                    onClick={() =>
+                      void navigateToForgeModule('hotswap-admin').then((ok) => {
+                        if (!ok) {
+                          setSetupNavHint('Open Jira Settings → Apps → HOTSWAP-THERMAL Setup.');
+                        }
+                      })
+                    }
+                    data-testid="btn-open-setup"
+                  >
+                    Open setup
+                  </button>
                   <button type="button" class="hs-btn" onClick={() => void fetchData(activeHall)}>
                     Check again
                   </button>
@@ -1607,6 +1610,36 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
                 }}
               />
             </>
+          ) : activeTab === 'COMMAND' && !model ? (
+            <div class="hs-tab-scroll" data-testid="global-empty-hall">
+              <div class="hs-col-lg">
+                <h2 class="hs-title">No hall data found.</h2>
+                <p class="hs-lead">
+                  This site is configured ({bootstrap.opsProjectKey}), but no GPU slots are seeded yet. Run Set up demo
+                  hall in Setup to populate 2,048 GPUs.
+                </p>
+                <div class="hs-row-wrap">
+                  <button
+                    type="button"
+                    class="hs-btn hs-btn-primary"
+                    onClick={() =>
+                      void navigateToForgeModule('hotswap-admin').then((ok) => {
+                        if (!ok) {
+                          setSetupNavHint('Open Jira Settings → Apps → HOTSWAP-THERMAL Setup.');
+                        }
+                      })
+                    }
+                    data-testid="btn-open-setup-empty-hall"
+                  >
+                    Open setup
+                  </button>
+                  <button type="button" class="hs-btn" onClick={() => void fetchData(activeHall)}>
+                    Check again
+                  </button>
+                </div>
+                {setupNavHint && <div class="hs-note">{setupNavHint}</div>}
+              </div>
+            </div>
           ) : lazyTabComp ? (
             <div class="hs-stage-col hs-tab-panel-fade" key={activeTab}>
               {(() => {
@@ -1615,6 +1648,7 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
                   <TabComp
                     hall={activeHall}
                     opsProjectKey={bootstrap.opsProjectKey}
+                    serviceDeskId={bootstrap.serviceDeskId ?? null}
                     jsmAvailable={Boolean(bootstrap.jsmAvailable)}
                     canEdit={Boolean(bootstrap.permissions?.EDIT_ISSUES)}
                     isAdmin={Boolean(bootstrap.permissions?.ADMINISTER)}

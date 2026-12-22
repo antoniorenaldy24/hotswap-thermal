@@ -1,14 +1,16 @@
 /**
- * WP-15 End-to-End Live/Automated Verification Gate Suite (`L-01..L-15`, `T-PERF-01..10`, Degradation Matrix)
+ * WP-15 End-to-End In-Process Integration Gate Suite (`L-01..L-15`, `T-PERF-01..10`, Degradation Matrix)
  * (`06_SECURITY_RESILIENCE_VERIFICATION.md` §9.4–§9.6).
  *
- * Exercises EVERY production layer with ZERO mocked cryptography & ZERO mocked SQL:
- * - Real 41-table TiDB-compatible SQL schema (`createTidbTestHarness`)
+ * NOTE: Runs in-process with SQLite TiDB emulation (`createTidbTestHarness`) and faked Atlassian REST/KVS ports
+ * alongside real cryptographic primitives and the real Python companion CLI:
+ * - Real 41-table expanded DDL schema via SQLite TiDB emulation (`createTidbTestHarness`)
  * - Real Node.js Ed25519 + HMAC-SHA256 + RFC 8785 JCS
  * - Real Python `netbox-sync-agent` CLI (`xid tail`, `verify-chain`, `apply`, `ack`)
  * - Real `main-resolver`, `portal-resolver`, `MCP_HANDLER_MAP`, `validateSwapClosure`,
  *   `runDetectiveSweep`, `runScheduledReaper`, `handleTelemetryIngest`, `handleNetboxAck`, `processAsyncEvents`
  * - Real Browser Worker Dual-Cert Verifier (`verifyCertificateDetailed`, `tamperCertificateCopy`)
+ * (Live Forge Cloud TiDB/JSM/Realtime/LLM verification is executed separately on deployed Forge environments.)
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

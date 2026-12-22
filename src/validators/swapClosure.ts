@@ -71,14 +71,16 @@ async function runValidationCore(
   issueKey: string,
   shouldCloseOnAllow: boolean,
 ): Promise<ValidatorResponse> {
-  // 1. Passive heartbeat upsert (`< 20 ms`, H4-P4)
-  await recordValidatorHeartbeat(db, issueKey);
-
-  // 2. Lookup swap wave by issue key — neutral ALLOW for non-HOTSWAP issues
+  // 1. Lookup swap wave by issue key — neutral ALLOW for non-HOTSWAP issues
+  //    (record passive heartbeat best-effort AFTER neutral check so heartbeat SQL hiccups never block unrelated issues)
   const wave = await getWaveByIssueKey(db, issueKey);
   if (!wave) {
+    await recordValidatorHeartbeat(db, issueKey).catch(() => undefined);
     return { result: true };
   }
+
+  // 2. Passive heartbeat upsert (`< 20 ms`, H4-P4, best-effort)
+  await recordValidatorHeartbeat(db, issueKey).catch(() => undefined);
 
   // 3. Evaluate shared verbatim `latestOpen(W)` (`02` §3.3.4)
   const open = await queryLatestOpenAssignments(db, String(wave.wave_id));

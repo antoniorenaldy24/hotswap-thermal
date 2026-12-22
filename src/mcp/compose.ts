@@ -40,26 +40,39 @@ export interface McpRuntimeDeps {
   source: 'MCP' | 'CONSOLE';
 }
 
+function isForgeInvocationContext(candidate: unknown): boolean {
+  if (!candidate || typeof candidate !== 'object') return false;
+  return (
+    'cloudId' in candidate ||
+    'installContext' in candidate ||
+    'localId' in candidate ||
+    'moduleKey' in candidate ||
+    'contextToken' in candidate ||
+    'accountId' in candidate
+  );
+}
+
 export function composeMcpDeps(overrides?: Partial<McpRuntimeDeps>): McpRuntimeDeps {
-  const nowMs = overrides?.nowMs ?? (() => Date.now());
-  const prng = overrides?.prng ?? createCryptoPrngPort();
-  const kvs = overrides?.kvs ?? createForgeKvsPort();
-  const db = overrides?.db ?? new DbClient({ clock: { nowMs } });
-  const signer = overrides?.signer ?? createKvsSigner(kvs);
+  const safeOverrides = isForgeInvocationContext(overrides) ? undefined : overrides;
+  const nowMs = safeOverrides?.nowMs ?? (() => Date.now());
+  const prng = safeOverrides?.prng ?? createCryptoPrngPort();
+  const kvs = safeOverrides?.kvs ?? createForgeKvsPort();
+  const db = safeOverrides?.db ?? new DbClient({ clock: { nowMs } });
+  const signer = safeOverrides?.signer ?? createKvsSigner(kvs);
   const realtime =
-    overrides?.realtime ?? new RealtimePublisher(createForgeRealtimeTransport(), nowMs);
+    safeOverrides?.realtime ?? new RealtimePublisher(createForgeRealtimeTransport(), nowMs);
 
   return {
     db,
-    jira: overrides?.jira ?? createAsUserJiraPort(),
+    jira: safeOverrides?.jira ?? createAsUserJiraPort(),
     kvs,
     signer,
     realtime,
-    enqueueFromMcp: overrides?.enqueueFromMcp ?? enqueueFromMcp,
-    ...(overrides?.mcpQueue ? { mcpQueue: overrides.mcpQueue } : {}),
+    enqueueFromMcp: safeOverrides?.enqueueFromMcp ?? enqueueFromMcp,
+    ...(safeOverrides?.mcpQueue ? { mcpQueue: safeOverrides.mcpQueue } : {}),
     prng,
     nowMs,
-    newRequestId: overrides?.newRequestId ?? (() => generateUlid({ nowMs }, prng)),
-    source: overrides?.source ?? 'MCP',
+    newRequestId: safeOverrides?.newRequestId ?? (() => generateUlid({ nowMs }, prng)),
+    source: safeOverrides?.source ?? 'MCP',
   };
 }

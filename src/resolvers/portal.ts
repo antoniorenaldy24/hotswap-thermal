@@ -50,6 +50,8 @@ import {
 } from '../platform/realtime';
 
 export interface PortalResolverContext {
+  accountId?: string;
+  accountType?: string;
   extension?: {
     request?: { key?: string };
   };
@@ -103,7 +105,11 @@ async function authorizePortalCall(
   }
 
   const authz = new AuthzSession(jiraAsUser, kvs, nowMs);
-  const portalCtx = await authz.requirePortalAccess(db, issueKey, String(wave.wave_id));
+  const callerAccountId =
+    typeof context?.accountId === 'string' && context.accountId.trim().length > 0
+      ? context.accountId.trim()
+      : undefined;
+  const portalCtx = await authz.requirePortalAccess(db, issueKey, String(wave.wave_id), callerAccountId);
   const cfg = await getAppConfigV1(kvs).catch(() => null);
 
   return {

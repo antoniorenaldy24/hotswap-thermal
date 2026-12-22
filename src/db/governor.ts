@@ -165,9 +165,11 @@ export async function renewJobMutex(
 ): Promise<boolean> {
   const safeOwner = normalizeOwnerId(ownerId);
   const nowDb = await db.nowDbMs();
+  const nextUntil = nowDb + leaseMs;
+  // Strictly advance lease_until so TiDB/MySQL affectedRows (changed rows) is 1 even within the same ms
   const res = await db.execute(
-    'UPDATE job_mutex SET lease_until = ? WHERE mutex_key = ? AND owner = ?',
-    [nowDb + leaseMs, mutexKey, safeOwner],
+    'UPDATE job_mutex SET lease_until = CASE WHEN ? > lease_until THEN ? ELSE lease_until + 1 END WHERE mutex_key = ? AND owner = ?',
+    [nextUntil, nextUntil, mutexKey, safeOwner],
   );
   return res.affectedRows === 1;
 }

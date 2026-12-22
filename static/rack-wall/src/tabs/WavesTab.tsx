@@ -121,14 +121,21 @@ function formatWaveStatus(status: string): string {
   }
 }
 
-function buildPortalRequestUrl(jiraIssueKey: string | null, waveId: string): string {
+function buildPortalRequestUrl(
+  jiraIssueKey: string | null,
+  waveId: string,
+  serviceDeskId?: string | null,
+): string {
   const hostOrigin =
     getCachedSiteUrl() ??
     (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null'
       ? window.location.origin
       : '');
+  const deskId = serviceDeskId?.trim();
   const path = jiraIssueKey
-    ? `/servicedesk/customer/portal/1/${encodeURIComponent(jiraIssueKey)}`
+    ? deskId
+      ? `/servicedesk/customer/portal/${encodeURIComponent(deskId)}/${encodeURIComponent(jiraIssueKey)}`
+      : `/browse/${encodeURIComponent(jiraIssueKey)}`
     : `/hotswap/wave/${encodeURIComponent(waveId)}`;
   return hostOrigin ? `${hostOrigin}${path}` : path;
 }
@@ -167,6 +174,7 @@ function ProgressBar({
 export default function WavesTab({
   hall,
   opsProjectKey,
+  serviceDeskId = null,
   jsmAvailable = true,
   canEdit = true,
   onNavigateToSlot,
@@ -390,7 +398,9 @@ export default function WavesTab({
   const retryPlans = detail?.retryPlans ?? [];
   const cageSignatures = detail?.cageSignatures ?? {};
   const verifiedTotal = latestAssignments.filter((a) => String(a.scan_state) === 'VERIFIED').length;
-  const portalUrl = activeWave ? buildPortalRequestUrl(activeWave.jira_issue_key, activeWave.wave_id) : '';
+  const portalUrl = activeWave
+    ? buildPortalRequestUrl(activeWave.jira_issue_key, activeWave.wave_id, serviceDeskId)
+    : '';
   const distinctCages = useMemo(() => {
     const set = new Set<string>();
     for (const leg of custodyLegs) {
@@ -645,7 +655,7 @@ export default function WavesTab({
                         const res = await invokeResolver<{ jiraIssueKey?: string; jsmTier?: string }>('commitWave', {
                           waveId: activeWave.wave_id,
                           planDigest: activeWave.plan_digest ?? '',
-                          clientRequestId: createClientRequestId('commit-retry'),
+                          idempotencyKey: createClientRequestId('commit-retry'),
                         });
                         setNotice(
                           `Wave committed (${res.jiraIssueKey ?? 'Jira issue created'} · tier ${res.jsmTier ?? 'J0'}).`,

@@ -1,23 +1,20 @@
 /**
- * WP-15 Live Dev-Site Probe & Verification Runner (`06_SECURITY_RESILIENCE_VERIFICATION.md` §9.5–§9.6).
+ * WP-15 Live Site Probe & Verification Runner (`06_SECURITY_RESILIENCE_VERIFICATION.md` §9.5–§9.6).
  *
- * Verifies live Forge deployment health on `https://one-atlas-g9e8p.atlassian.net` (`v2.5.0+`):
- * 1. Live static Webtrigger HTTPS endpoints (`telemetry-ingest-wt` & `netbox-ack-wt`) — confirms
- *    zero-leakage static `400 {"status":"invalid_payload"}` on unsigned probes.
- * 2. Optional live signed HMAC `SIGNALS` ingest probe when `HOTSWAP_HMAC_KEY_ID` + `HOTSWAP_HMAC_SECRET`
- *    are exported in the environment.
- * 3. Optional live bounded-JQL (`labels = "hotswap-wave"`) & `hotswap_dcim` bridge property inspection
- *    when `HOTSWAP_JIRA_EMAIL` + `HOTSWAP_JIRA_API_TOKEN` are exported in the environment.
+ * Verifies live Forge deployment health against a target site configured via environment variables:
+ *   HOTSWAP_SITE_URL   (required, e.g. https://your-site.atlassian.net)
+ *   HOTSWAP_INSTALL_ID (required, Forge installation UUID for webtrigger host)
+ *   HOTSWAP_APP_ID     (optional, Forge ARI)
  *
  * Usage:
- *   npx tsx tests/e2e-live/run-live-site-probes.ts
+ *   HOTSWAP_SITE_URL=https://your-site.atlassian.net HOTSWAP_INSTALL_ID=<uuid> npx tsx tests/e2e-live/run-live-site-probes.ts
  */
 import crypto from 'node:crypto';
 import { computeWebtriggerSignature } from '../../src/platform/crypto';
 
-const DEFAULT_SITE_URL = 'https://one-atlas-g9e8p.atlassian.net';
-const DEFAULT_INSTALL_ID = '8dd45bc8-8951-4a6c-bed6-ecb0d8967f3c';
-const DEFAULT_APP_ID = 'ari:cloud:ecosystem::app/204477de-4a5b-4473-a50e-e91d2c799570';
+const DEFAULT_SITE_URL = process.env.HOTSWAP_SITE_URL ?? '';
+const DEFAULT_INSTALL_ID = process.env.HOTSWAP_INSTALL_ID ?? '';
+const DEFAULT_APP_ID = process.env.HOTSWAP_APP_ID ?? '';
 
 interface ProbeResult {
   id: string;

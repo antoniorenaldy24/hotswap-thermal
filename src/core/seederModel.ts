@@ -725,7 +725,7 @@ export function generateSeedWorld(
     demoBatchId,
   });
   rmaCases.push({
-    rmaId: 'RMA-DEMO-L0007-G0',
+    rmaId: '01HSWDEM00RMA0000000000007',
     serial: lemonGen0Serial,
     lineageId: HERO_LEMON_LINEAGE_ID,
     state: 'CLOSED_RESTOCKED',

@@ -1,7 +1,7 @@
 # `HOTSWAP-THERMAL` — WP-15 Release & Anti-MVP Verification Ledger (`06` §9.5 & §9.6)
 
 > **Verified Against:** Canonical SSOT v2.1 (`00`..`06`, `UI-D1..UI-D8`)
-> **Live Forge Dev Site:** `https://one-atlas-g9e8p.atlassian.net` (`App ID`: `ari:cloud:ecosystem::app/204477de-4a5b-4473-a50e-e91d2c799570`, `Installation ID`: `8dd45bc8-8951-4a6c-bed6-ecb0d8967f3c`)
+> **Live Forge Evaluation Environment:** Deployed on Forge Cloud (`development` + `production`, Runs on Atlassian ELIGIBLE)
 > **Runs on Atlassian Eligibility:** **ELIGIBLE** (`forge eligibility` verified live)
 
 ---
@@ -10,7 +10,7 @@
 
 | # | Requirement (`06` §9.6) | Status | Real Evidence & Verification Path |
 | :-: | :-- | :-: | :-- |
-| 1 | All `T-*` green; `S0-G01..G13` passed or on documented fallback | **PASS** | `npm run gates` (13/13 gates, `vitest run` 100% green) + `python -m pytest -v` (5/5 green); `S0-G01/G02/G03/G06/G08/G10/G12` verified live on `one-atlas-g9e8p.atlassian.net` (`docs/decisions.md`), `S0-G04/G05'/G07/G11/G13` verified via `tests/e2e-live/live_gates_suite.test.ts` and live Jira dev install. |
+| 1 | All `T-*` green; `S0-G01..G13` passed or on documented fallback | **PASS** | `npm run gates` (13/13 gates, `vitest run` 100% green) + `python -m pytest -v` (100% green); `S0-G01/G02/G03/G06/G08/G10/G12` verified live on Forge Cloud (`docs/decisions.md`), `S0-G04/G05'/G07/G11/G13` verified via in-process integration suite `tests/e2e-live/live_gates_suite.test.ts` (SQLite TiDB emulation + faked Atlassian ports) and live Forge install. |
 | 2 | All `L-01..L-15` green + No-JSM / Rovo-disabled degradation verified | **PASS (Automated) / Manual Live Walkthrough Ready** | Automated end-to-end verification across real 41-table SQL + real Python CLI + Browser Worker core passes 100% in `tests/e2e-live/live_gates_suite.test.ts` (including `L-01..L-15`, `T-PERF-01..10`, and `jsmAvailable: false` + `rovoDisabledOverride: true` `J0`/Template degradation). Live-site CLI probe script ready at `tests/e2e-live/run-live-site-probes.ts`. Optional second-site live install without JSM/Rovo can be executed by the maintainer with a second Atlassian dev site. |
 | 3 | `check-manifest` (exact 6 scopes, NO `manage:jira-configuration`, NO `external.fetch`, 9 MCP tools, 5 agent actions, static webtriggers, no realtime module) & `check-custody-deletes` green | **PASS** | Enforced on every run of `npm run gates` (`tools/check-manifest.ts`, `tools/check-custody-deletes.ts`). |
 | 4 | `copy-lint` clean (Assets framing, validator honesty, no unbacked "optimal") | **PASS** | Enforced on every run of `npm run gates` (`tools/copy-lint.ts`). |

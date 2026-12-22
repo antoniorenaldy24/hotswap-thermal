@@ -48,7 +48,7 @@ Modern AI factories run thousands of H100/H200/B200 GPUs in tightly coupled Infi
 ## How We Built It & Verified It
 
 - **Zero MVP Cuts:** Built incrementally across 16 Work Packages (`WP-00..WP-15`), each independently audited by clean-slate specification validators against a 7-document canonical SSOT.
-- **Runs on Atlassian Eligible:** Verified live with `forge lint`, `forge deploy`, and `forge eligibility` on `one-atlas-g9e8p.atlassian.net` with exact 6 scopes and zero outbound fetch permissions.
+- **Runs on Atlassian Eligible:** Verified live with `forge lint`, `forge deploy -e production`, and `forge eligibility -e production` with exact 6 scopes and zero outbound fetch permissions.
 - **Complementing Jira Assets:** Integrates cleanly with existing Jira Assets workspaces (`topo_slot.assets_object_id` + optional flagged write-back) while gracefully hiding Assets links when absent.
 - **End-to-End Automated Verification:** 13 automated quality/security/CSP gates (`npm run gates`), Python `pytest` suite (`T-CLI-01..12`), cross-language Node.js ↔ Python Ed25519/HMAC/JCS/Merkle/P-PRUNE parity suite, and full `L-01..L-15` + `T-PERF-01..10` + No-JSM/Rovo-Disabled degradation verification.
 

@@ -860,7 +860,7 @@ export default function LogDriftTab({
                                 <>
                                   <CopyButton
                                     value={`Walkdown required for ${f.slot_path}: Ledger=${f.ledger_sn ?? 'EMPTY'}, NetBox=${f.netbox_sn ?? 'EMPTY'}, Telemetry=${f.telemetry_sn ?? 'NONE'}`}
-                                    label="Create task"
+                                    label="Copy task text"
                                     copiedLabel="Task copied"
                                     compact
                                   />

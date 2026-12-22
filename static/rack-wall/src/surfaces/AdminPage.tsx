@@ -51,6 +51,19 @@ interface SigningKeyRow {
   retired_at: number;
 }
 
+interface ServiceDeskOption {
+  id: string;
+  projectKey: string;
+  projectName: string;
+}
+
+interface SearchedUser {
+  accountId: string;
+  displayName: string;
+  emailAddress?: string;
+  accountType?: string;
+}
+
 interface AdminSetupPayload {
   ok: boolean;
   config: {
@@ -65,6 +78,7 @@ interface AdminSetupPayload {
     driftDeltasViaMcpOnlyConfirmed?: boolean;
   };
   cages: AdminCageRow[];
+  availableDesks?: ServiceDeskOption[];
   publicKeys?: {
     custody: SigningKeyRow[];
     bridge: SigningKeyRow[];
@@ -155,14 +169,20 @@ export default function AdminPage() {
   const [quickRunning, setQuickRunning] = useState(false);
   const [quickDone, setQuickDone] = useState(false);
 
-  // Step 1 state
-  const [opsKey, setOpsKey] = useState('ITO');
+  // Step 1 state (never hardcode 'ITO' — populate from saved config or discovered JSM desks)
+  const [opsKey, setOpsKey] = useState('');
   const [serviceDeskId, setServiceDeskId] = useState('');
+  const [availableDesks, setAvailableDesks] = useState<ServiceDeskOption[]>([]);
   const [waveRequestTypeId, setWaveRequestTypeId] = useState('');
   const [jsmAvailable, setJsmAvailable] = useState(true);
   const [netboxTargetKind, setNetboxTargetKind] = useState<'MODULE' | 'INVENTORY_ITEM'>('MODULE');
   const [powerOnMin, setPowerOnMin] = useState('30');
   const [burnInHours, setBurnInHours] = useState('24');
+
+  // Portal remote-hands customer lookup state (`P0-5`)
+  const [portalUserQuery, setPortalUserQuery] = useState('');
+  const [portalUserMatches, setPortalUserMatches] = useState<SearchedUser[]>([]);
+  const [portalCustomerAaidsCsv, setPortalCustomerAaidsCsv] = useState('');
 
   // Step 2 state
   const [cages, setCages] = useState<EditableCage[]>([]);
@@ -193,7 +213,16 @@ export default function AdminPage() {
     try {
       const res = await invokeResolver<AdminSetupPayload>('admin.getSetup');
       setSetup(res);
-      if (res.config?.opsProjectKey) setOpsKey(res.config.opsProjectKey);
+      const desks = res.availableDesks ?? [];
+      setAvailableDesks(desks);
+      if (res.config?.opsProjectKey) {
+        setOpsKey(res.config.opsProjectKey);
+      } else if (desks[0]?.projectKey) {
+        setOpsKey(desks[0].projectKey);
+        if (!res.config?.serviceDeskId && desks[0].id) {
+          setServiceDeskId(desks[0].id);
+        }
+      }
       if (res.config?.serviceDeskId) setServiceDeskId(res.config.serviceDeskId);
       if (res.config?.waveRequestTypeId) setWaveRequestTypeId(res.config.waveRequestTypeId);
       if (typeof res.config?.jsmAvailable === 'boolean') setJsmAvailable(res.config.jsmAvailable);
@@ -280,8 +309,70 @@ export default function AdminPage() {
     pollTimerRef.current = window.setInterval(() => void poll(), 2000);
   };
 
+  const parsePortalAaids = (): string[] =>
+    portalCustomerAaidsCsv
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+
+  const onSearchPortalUsers = async () => {
+    const q = portalUserQuery.trim();
+    if (q.length < 2) {
+      setErrorMsg('Enter at least 2 characters (email or name) to search Jira users.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await invokeResolver<{ ok: boolean; users: SearchedUser[] }>('admin.searchUsers', { query: q });
+      setPortalUserMatches(res.users ?? []);
+      if ((res.users ?? []).length === 0) {
+        setStatusMsg(`No users found matching "${q}". Add the customer under JSM Project → Customers first.`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onAddPortalCustomerAaid = async (accountId: string, label?: string) => {
+    const existing = parsePortalAaids();
+    if (!existing.includes(accountId)) {
+      setPortalCustomerAaidsCsv([...existing, accountId].join(', '));
+    }
+    // If demo cages are already seeded, immediately authorize this customer on all existing cages
+    if (cages.length > 0) {
+      setBusy(true);
+      setErrorMsg(null);
+      try {
+        const res = await invokeResolver<{ ok: boolean; updatedCages: number; totalCages: number }>(
+          'admin.addRemoteHandsCustomer',
+          { accountId },
+        );
+        setStatusMsg(
+          `Authorized ${label ?? accountId} as remote-hands portal customer on ${res.updatedCages}/${res.totalCages} cages.`,
+        );
+        await loadSetup();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    } else {
+      setStatusMsg(`Added ${label ?? accountId} — will be authorized on all cages when demo hall is seeded.`);
+    }
+  };
+
   // Quick Start orchestrator (`UI-V2-04`: cold install -> seeded hall in <= 3 clicks using existing resolvers!)
   const runQuickStart = async (startFrom: QuickStepId = 'project') => {
+    const normalizedOpsKey = opsKey.trim().toUpperCase();
+    if (startFrom === 'project' && !normalizedOpsKey) {
+      setErrorMsg('Select or enter a valid Jira Ops project key before starting setup.');
+      setQuickSteps((p) => ({ ...p, project: { status: 'error', note: 'Ops project key is required' } }));
+      return;
+    }
     setQuickRunning(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -292,7 +383,7 @@ export default function AdminPage() {
       if (startIdx <= 0) {
         setQuickSteps((p) => ({ ...p, project: { status: 'running', note: 'Saving ops project…' } }));
         await invokeResolver('saveSetup', {
-          opsProjectKey: opsKey.trim().toUpperCase() || 'ITO',
+          opsProjectKey: normalizedOpsKey,
           ...(serviceDeskId.trim() ? { serviceDeskId: serviceDeskId.trim() } : {}),
           ...(waveRequestTypeId.trim() ? { waveRequestTypeId: waveRequestTypeId.trim() } : {}),
           jsmAvailable,
@@ -300,7 +391,7 @@ export default function AdminPage() {
           swapPowerOnWindowMin: Math.max(1, Number.parseInt(powerOnMin, 10) || 30),
           burnInSoakHours: Math.max(1, Number.parseInt(burnInHours, 10) || 24),
         });
-        setQuickSteps((p) => ({ ...p, project: { status: 'done', note: opsKey.trim().toUpperCase() || 'ITO' } }));
+        setQuickSteps((p) => ({ ...p, project: { status: 'done', note: normalizedOpsKey } }));
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -353,9 +444,11 @@ export default function AdminPage() {
       if (startIdx <= 3) {
         setQuickSteps((p) => ({ ...p, seed: { status: 'running', note: `Seeding 2,048 GPUs (seed ${seedVal})…` } }));
         const seedNum = Number.parseInt(seedVal, 10) || 20261222;
+        const rhAaids = parsePortalAaids();
         const res = await invokeResolver<{ jobId: string; coalesced: boolean }>('seedDemo', {
           seed: seedNum,
           profile: seedProfile,
+          ...(rhAaids.length > 0 ? { remoteHandsAaids: rhAaids } : {}),
           clientRequestId: createClientRequestId('seed'),
         });
         startJobPolling(res.jobId);
@@ -559,9 +652,11 @@ export default function AdminPage() {
     setCleanupReport(null);
     try {
       const seedNum = Number.parseInt(seedVal, 10) || 20261222;
+      const rhAaids = parsePortalAaids();
       const res = await invokeResolver<{ jobId: string; coalesced: boolean }>('seedDemo', {
         seed: seedNum,
         profile: seedProfile,
+        ...(rhAaids.length > 0 ? { remoteHandsAaids: rhAaids } : {}),
         clientRequestId: createClientRequestId('seed'),
       });
       setStatusMsg(`Seeding demo hall (${seedProfile === 'L' ? '16,384' : '2,048'} GPUs, seed ${seedNum})…`);
@@ -615,10 +710,108 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
           </p>
         </div>
 
+        <div class="hs-grid-auto" data-testid="quickstart-project-picker">
+          <div class="hs-col-tight">
+            <label for="hs-qs-ops-key" class="hs-label">
+              Ops project key (required)
+            </label>
+            {availableDesks.length > 0 ? (
+              <select
+                id="hs-qs-ops-key"
+                class="hs-select hs-w-full"
+                value={opsKey}
+                onChange={(e) => {
+                  const nextKey = (e.currentTarget as HTMLSelectElement).value;
+                  setOpsKey(nextKey);
+                  const found = availableDesks.find((d) => d.projectKey === nextKey);
+                  if (found) setServiceDeskId(found.id);
+                }}
+                data-testid="select-qs-ops-project"
+              >
+                <option value="">Select a Jira / JSM project…</option>
+                {availableDesks.map((d) => (
+                  <option key={d.id} value={d.projectKey}>
+                    {d.projectKey} — {d.projectName} (desk #{d.id})
+                  </option>
+                ))}
+                {opsKey && !availableDesks.some((d) => d.projectKey === opsKey) && (
+                  <option value={opsKey}>{opsKey}</option>
+                )}
+              </select>
+            ) : (
+              <input
+                id="hs-qs-ops-key"
+                type="text"
+                required
+                class="hs-input hs-id hs-w-full"
+                placeholder="e.g. ITSM or OPS"
+                value={opsKey}
+                onInput={(e) => setOpsKey((e.currentTarget as HTMLInputElement).value.toUpperCase())}
+                data-testid="input-qs-ops-project"
+              />
+            )}
+          </div>
+          <div class="hs-col-tight">
+            <label for="hs-qs-rh-search" class="hs-label">
+              Remote-hands portal customer (optional — zero-seat vendor)
+            </label>
+            <div class="hs-row">
+              <input
+                id="hs-qs-rh-search"
+                type="text"
+                class="hs-input hs-w-full"
+                placeholder="Email or name to look up AAID"
+                value={portalUserQuery}
+                onInput={(e) => setPortalUserQuery((e.currentTarget as HTMLInputElement).value)}
+                data-testid="input-portal-user-search"
+              />
+              <button
+                type="button"
+                class="hs-btn hs-btn-sm"
+                disabled={busy}
+                onClick={() => void onSearchPortalUsers()}
+                data-testid="btn-portal-user-search"
+              >
+                Find
+              </button>
+            </div>
+            {portalUserMatches.length > 0 && (
+              <div class="hs-col-tight hs-mt-1">
+                {portalUserMatches.slice(0, 5).map((u) => (
+                  <div key={u.accountId} class="hs-row-between">
+                    <span class="hs-note">
+                      {u.displayName} {u.emailAddress ? `(${u.emailAddress})` : ''} ·{' '}
+                      <code class="hs-id">{u.accountId.slice(0, 18)}</code>
+                    </span>
+                    <button
+                      type="button"
+                      class="hs-btn hs-btn-sm"
+                      disabled={busy}
+                      onClick={() => void onAddPortalCustomerAaid(u.accountId, u.displayName)}
+                      data-testid={`btn-add-rh-${u.accountId}`}
+                    >
+                      Authorize
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {portalCustomerAaidsCsv && (
+              <span class="hs-note">Queued remote-hands AAIDs: {portalCustomerAaidsCsv}</span>
+            )}
+          </div>
+        </div>
+
         <ul class="hs-checklist" aria-live="polite" data-testid="quickstart-checklist">
           {(
             [
-              ['project', 'Ops project', `${opsKey || 'ITO'}${waveRequestTypeId ? `, request type ${waveRequestTypeId}` : ''}`],
+              [
+                'project',
+                'Ops project',
+                opsKey
+                  ? `${opsKey}${serviceDeskId ? ` (desk #${serviceDeskId})` : ''}${waveRequestTypeId ? `, request type ${waveRequestTypeId}` : ''}`
+                  : 'Select an existing Jira project key above',
+              ],
               ['keys', 'Signing keys', 'Custody Ed25519, bridge Ed25519, and runner HMAC'],
               ['capabilities', 'Capability check', 'SQL, realtime, LLM, and JSM'],
               ['seed', 'Demo hall', `2,048 GPUs, seed ${seedVal}`],
@@ -739,7 +932,7 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
         {quickDone && (
           <div class="hs-col hs-rule-top" data-testid="quickstart-complete">
             <div class="hs-section-title hs-text-ok">
-              Demo hall ready: 2,048 GPUs seeded in {opsKey || 'ITO'}.
+              Demo hall ready: 2,048 GPUs seeded in {opsKey || 'your ops project'}.
             </div>
             <div class="hs-row-wrap">
               <button
@@ -926,7 +1119,7 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
                         cageId: `SPC-${String.fromCharCode(65 + prev.length)}`,
                         siteCode: 'SJC1',
                         hall: 'H1',
-                        projectKey: opsKey || 'ITO',
+                        projectKey: opsKey || '',
                         techCapSwaps: 6,
                         laborCents: 12_000,
                         remoteHandsCsv: '',
@@ -1238,15 +1431,17 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
                 HOTSWAP-THERMAL requests zero <code class="hs-id">manage:jira-configuration</code> scope. Attach the{' '}
                 <strong>HOTSWAP Verified Swap Gate</strong> workflow validator to the Done/Resolve transition in{' '}
                 <a
-                  href={`/jira/settings/projects/${encodeURIComponent(opsKey || 'ITO')}/workflows`}
+                  href={`/jira/settings/projects/${encodeURIComponent(opsKey || '')}/workflows`}
                   target="_top"
                   data-testid="workflow-editor-link"
                   onClick={(e) => {
                     e.preventDefault();
-                    void openHostPath(`/jira/settings/projects/${encodeURIComponent(opsKey || 'ITO')}/workflows`);
+                    if (opsKey) {
+                      void openHostPath(`/jira/settings/projects/${encodeURIComponent(opsKey)}/workflows`);
+                    }
                   }}
                 >
-                  Jira project settings → Workflows ({opsKey || 'ITO'})
+                  Jira project settings → Workflows ({opsKey || 'select project in Step 1'})
                 </a>
                 .
               </p>

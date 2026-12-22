@@ -1197,9 +1197,9 @@ dialog.hs-dialog::backdrop {
 }
 
 .hs-portal-banner-fault {
-  border-color: var(--hs-fault);
-  background: var(--hs-fault);
-  color: #FFFFFF;
+  border: 1.5px solid var(--hs-fault);
+  background: var(--hs-fault-fill);
+  color: var(--hs-ink-1);
 }
 
 .hs-portal-banner-fault .hs-portal-btn,

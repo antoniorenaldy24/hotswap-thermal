@@ -1,7 +1,7 @@
 # HOTSWAP-THERMAL — Live UI/UX Audit & Polish Dossier (for Claude Design Critique)
 
 > **Context:** Follow-up to locked design decisions **`UI-D1..UI-D8` ("Drawing Set")**.
-> **Live Environment Audited:** `https://one-atlas-g9e8p.atlassian.net` (`HOTSWAP-THERMAL v2.11.0`, **Runs on Atlassian ELIGIBLE**, `0` Forge lint issues, `0` CSP violations across all surfaces).
+> **Live Environment Audited:** Forge Cloud evaluation tenant (`HOTSWAP-THERMAL`, **Runs on Atlassian ELIGIBLE**, `0` Forge lint issues, `0` CSP violations across all surfaces).
 > **Test Viewport:** `1055×938` desktop split-pane with Jira left sidebar expanded → Forge Custom UI Global Page iframe **`735px` wide** (`465px` stage height); Jira `issuePanel` iframe **`415px` wide** (`heightStable: true`).
 > **Verified Bundle Budgets (`check-ui-dist` PASS):** `global = 100.3 KiB <= 180 KiB`, `issuePanel = 41.8 KiB <= 60 KiB`, `portal = 42.6 KiB <= 70 KiB`, `worker = 33.4 KiB <= 40 KiB` (all gzipped, external `.css` only, local IBM Plex `.woff2`, jitless Zod v4, separate module Web Worker `./verify.worker.js`, zero `blob:` / `eval` / `new Function` / inline `<style>` / `box-shadow` / `backdrop-filter` / `linear-gradient`).
 

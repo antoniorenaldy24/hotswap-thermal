@@ -1,4 +1,5 @@
 import { migrationRunner } from '@forge/sql';
+import { HotswapError } from '../contracts/errors';
 import { V000_S0_APP_CONFIG_MIGRATION, V001_MIGRATIONS } from '../db/migrationsData';
 import type { DbClient } from '../db/client';
 import { acquireJobMutex, MIGRATE_MUTEX_KEY, releaseJobMutex } from '../db/governor';
@@ -8,8 +9,6 @@ import { acquireJobMutex, MIGRATE_MUTEX_KEY, releaseJobMutex } from '../db/gover
  * Enqueues `v000_s0_app_config` (idempotent Spike-0 migration) plus all 41 TiDB-legal tables from `v001_init.sql`.
  */
 export async function run(): Promise<{ ok: true; applied: string[]; totalEnqueued: number }> {
-  await migrationRunner.initialize();
-
   let chain = migrationRunner.enqueue(
     V000_S0_APP_CONFIG_MIGRATION.name,
     V000_S0_APP_CONFIG_MIGRATION.sql,
@@ -52,7 +51,8 @@ export async function ensureSchemaReady(
   }
 
   try {
-    await db.query('SELECT 1 AS ok FROM ui_event LIMIT 1');
+    // Probe the final V001 table (#41 `demo_artifact`) so partial migrations never cache `ready=1`.
+    await db.query('SELECT 1 AS ok FROM demo_artifact LIMIT 1');
     if (kvs) {
       await kvs.set(SCHEMA_V001_READY_KVS_KEY, 1).catch(() => undefined);
     }
@@ -60,10 +60,22 @@ export async function ensureSchemaReady(
   } catch {
     // Table absent — create all 41 TiDB-legal tables lazily under `job_mutex('migrate')`
     const res = await ensureMigrationsLazy(db, ownerId, 120_000);
-    if (!res.skippedBecauseLocked && res.appliedTables >= V001_MIGRATIONS.length && kvs) {
+    if (res.skippedBecauseLocked || res.appliedTables < V001_MIGRATIONS.length) {
+      throw new HotswapError(
+        'E_CONFLICT_BUSY',
+        'Setting up database schema — please retry in 60 seconds.',
+        {
+          retryAfterMs: 10_000,
+          skippedBecauseLocked: res.skippedBecauseLocked,
+          appliedTables: res.appliedTables,
+          expectedTables: V001_MIGRATIONS.length,
+        },
+      );
+    }
+    if (kvs) {
       await kvs.set(SCHEMA_V001_READY_KVS_KEY, 1).catch(() => undefined);
     }
-    return { ready: !res.skippedBecauseLocked, migratedNow: true };
+    return { ready: true, migratedNow: true };
   }
 }
 

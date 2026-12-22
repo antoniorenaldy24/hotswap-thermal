@@ -36,6 +36,9 @@ modules:
       resource: portal-ui
       resolver:
         function: portal-resolver
+      unlicensedAccess:
+        - customer
+        - unlicensed
 
   jira:workflowValidator:
     - key: verified-swap-gate

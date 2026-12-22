@@ -123,5 +123,6 @@ export const McpConsoleExecuteInputSchema = z.object({
 export const SeedDemoInputSchema = z.object({
   seed: z.number().int().min(0).max(0xffff_ffff).default(20261222),
   profile: z.enum(['S', 'L']).default('S'),
+  remoteHandsAaids: z.array(z.string().min(1).max(128)).max(10).optional(),
   clientRequestId: ClientRequestIdSchema,
 });

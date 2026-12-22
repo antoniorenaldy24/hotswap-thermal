@@ -23,11 +23,10 @@
    - *(Notice: NO `manage:jira-configuration` scope and NO `external.fetch` egress permissions.)*
 
 ### 2. Configure & Seed the Deterministic 2,048-GPU Data Hall (~90 seconds)
-1. In Jira, navigate to **Apps → HOTSWAP-THERMAL Setup** (Admin Page).
-2. **Step 1 — Ops Project & Request Type:** Pick your Jira/JSM project (e.g., `ITO`) and wave request type (if JSM is present), then save.
-3. **Step 3 — Cryptographic Keys:** Click **Generate HMAC Key**, **Rotate Custody Ed25519 Key**, and **Rotate Bridge Ed25519 Key**. Private keys remain inside Forge KVS secrets and never leave Atlassian infrastructure.
-4. **Step 6 — Seed Demo Hall (`20261222`):** Click **Seed demo hall (2,048 GPUs)** with default seed `20261222` (Profile S: 1 hall, 4 cooling rows, 32 racks, 256 8-GPU nodes, 2,048 GPUs, 5 spare cages, deterministic genesis custody chains, Hero Bad-Bay `H1.C2.R12.N03.G04`, Hero Lemon Lineage `L-0007`, and Golden Bad-Lot `LOT-H200-2609B`).
-   - Progress streams live via `@forge/realtime` hints (with automatic polling fallback). Seeding completes in ~60–90 seconds.
+1. In Jira, open **Apps → HOTSWAP-THERMAL** and click **Open setup** (or open **Jira Settings → Apps → HOTSWAP-THERMAL Setup**).
+2. **Quick Start — Ops Project:** Pick your existing Jira / JSM project from the dropdown (or enter its project key). `HOTSWAP-THERMAL` validates the project exists and automatically binds its JSM Service Desk ID.
+3. *(Optional for live zero-seat portal demo)* Add your unlicensed test customer account under **JSM Project → Customers**, then search their email in the Quick Start **Remote-hands portal customer** box and click **Authorize** (assigns their AAID to every demo cage).
+4. Click **Set up demo hall** — automatically saves your project, creates Custody & Bridge Ed25519 keys + Runner HMAC secret, probes capabilities, and seeds deterministic seed `20261222` (2,048 GPUs, 5 spare cages, Hero Bad-Bay `H1.C2.R12.N03.G04`, Hero Lemon Lineage `L-0007`, Golden Bad-Lot `LOT-H200-2609B`) in ~60–90 seconds.
 
 ### 3. Explore the 2,048-GPU Command Center (~2 minutes)
 Open **Apps → HOTSWAP-THERMAL** (Global Page):
@@ -35,7 +34,7 @@ Open **Apps → HOTSWAP-THERMAL** (Global Page):
 1. **Sheet 1/5 — Command (`2,048-GPU Rack Wall`):**
    - Click inside the stage and press `t` to toggle the read-only **Hall Tilt** lens (`0 KB` CSS 3D + `DOMMatrix` parabolic arcs).
    - Flip **Spare Nodes** (`No spare nodes (Hard Stall)` ↔ `Available (Checkpoint-Restart)`) in the Architectural KPI Ledger to inspect live, formula-transparent **Capacity Offline** (`INV-15` **"How computed"** popovers on every KPI).
-   - Click **SOLVE** → toggle **Greedy vs Optimal** arrows to compare our certified compatibility-constrained Min-Cost Flow plan against the documented FCFS + nearest-compatible greedy baseline.
+   - Click **Plan swaps** (or press `S`) → toggle **Greedy | Certified | Both** arrows to compare our certified compatibility-constrained Min-Cost Flow plan against the documented FCFS + nearest-compatible greedy baseline.
    - Open the **Certificate Drawer** → click **Re-verify in browser** (runs exact-integer L1 + L2 reduced-cost verification in an isolated Web Worker, driving the deterministic Guilloche security seal). Click **Tamper test** (perturb potential or swap assignments) to watch the seal fracture red at the violating residual-arc bucket, then click **Reset**.
    - Type any custom seed in **Cascade** (e.g., `20269999`) to inject an unscripted random fault burst and re-solve with a freshly verified certificate.
 2. **Sheet 4/5 — Log Drop & Drift:**
@@ -58,5 +57,5 @@ Because `HOTSWAP-THERMAL` requests **zero `manage:jira-configuration` scope** by
 3. Click **Verify validator live** — the app runs a self-cleaning probe issue to confirm `ATTACHED` live (even without attaching it, the nightly **Detective Sweep** catches any unverified Done transitions via bounded JQL and logs `VALIDATOR_BYPASS` findings).
 
 ### 5. Clean Up When Done (~15 seconds)
-1. Return to **Admin Setup → Step 6**.
-2. Click **Cleanup demo** — removes **100%** of `demo_batch_id`-tagged rows across all 31 tagged tables (using audited prefix-only compaction for `custody_leg`) and cleans up demo Jira issues, leaving zero residue.
+1. Return to **Admin Setup** (Quick Start or Step 6).
+2. Click **Clean up demo** — removes **100%** of `demo_batch_id`-tagged rows across all 31 tagged tables (using audited prefix-only compaction for `custody_leg`) and cleans up demo Jira issues, leaving zero residue.

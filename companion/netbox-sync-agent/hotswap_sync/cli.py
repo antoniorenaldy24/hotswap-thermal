@@ -314,6 +314,7 @@ def cmd_verify_chain(
     export: list[Path] = typer.Option(..., "--export", help="Sealed custody export JSON file (repeatable for stitched verification)"),
     pubkey: list[str] = typer.Option([], "--pubkey", help="Pinned Ed25519 custody public key KEY_ID=BASE64URL (repeatable)"),
     state_path: Optional[Path] = typer.Option(None, "--state-path", help="Optional witness state file for fork/rollback detection (exit 6)"),
+    allow_unsigned: bool = typer.Option(False, "--allow-unsigned", help="Explicitly permit UNSIGNED outage heads even when --pubkey is pinned"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
 ) -> None:
     """Offline verification of one or more stitched sealed custody exports (`C2-P6`, `T-CLI-11`)."""
@@ -330,6 +331,7 @@ def cmd_verify_chain(
             bundles,
             pinned_pubkeys=pinned if pinned else None,
             state=state,
+            allow_unsigned=allow_unsigned,
         )
         _echo(
             f"CHAIN VALID [{summary.cage_id}]: exports={summary.exports_verified} blocks={summary.blocks_verified} "
@@ -358,8 +360,8 @@ def cmd_daemon(
             cycle += 1
             state = AgentState.load(Path(cfg.state_path))
             bundles = pull_pending_bundles(cfg, state, cage_filter=cage)
-        if cfg.transport == "mcp":
-            state.save()
+            if cfg.transport == "mcp":
+                state.save()
             for b in bundles:
                 if not b.deltas:
                     continue

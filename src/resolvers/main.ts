@@ -314,6 +314,123 @@ const SaveCagesInputSchema = z.object({
     .max(64),
 });
 
+export interface MainResolverContext {
+  accountId?: string;
+  accountType?: string;
+  extension?: {
+    issue?: { key?: string };
+    project?: { key?: string };
+  };
+}
+
+const WAVE_BIGINT_KEYS = [
+  'optimal_obj60',
+  'greedy_obj60',
+  'optimal_cash60',
+  'greedy_cash60',
+  'max_violation',
+  'expires_at',
+  'created_at',
+  'updated_at',
+] as const;
+
+const ASSIGN_BIGINT_KEYS = ['edge_obj60', 'edge_cash60', 'installed_at', 'verified_at'] as const;
+const LEG_BIGINT_KEYS = ['created_at'] as const;
+const RETRY_BIGINT_KEYS = ['expires_at', 'consumed_at'] as const;
+
+function coerceNumericRow<T extends Record<string, unknown>>(row: T, keys: readonly string[]): T {
+  const out: Record<string, unknown> = { ...row };
+  for (const k of keys) {
+    if (k in out && out[k] !== null && out[k] !== undefined && typeof out[k] !== 'number') {
+      const n = Number(out[k]);
+      if (Number.isFinite(n)) out[k] = n;
+    }
+  }
+  return out as T;
+}
+
+async function resolveCagesForLocations(
+  db: DbClient,
+  locationRefs: readonly string[],
+): Promise<string[]> {
+  const cages = new Set<string>();
+  const slotPaths: string[] = [];
+  for (const raw of locationRefs) {
+    const loc = String(raw ?? '');
+    if (loc.startsWith('slot:')) {
+      const sp = loc.slice(5);
+      if (sp) slotPaths.push(sp);
+    } else {
+      const m = /^(?:cage|bench|burnin|unknown):([^:]+)|^resv:([^:]+):/.exec(loc);
+      const cid = m?.[1] ?? m?.[2];
+      if (cid) cages.add(cid);
+    }
+  }
+  if (slotPaths.length > 0) {
+    const uniq = [...new Set(slotPaths)];
+    const rows = await db.queryLimited<{ home_cage_id: string }>(
+      `SELECT DISTINCT home_cage_id FROM topo_slot WHERE slot_path IN ${buildInPlaceholders(uniq.length)} LIMIT ?`,
+      uniq,
+      Math.max(50, uniq.length),
+    );
+    for (const r of rows) {
+      if (r.home_cage_id) cages.add(String(r.home_cage_id));
+    }
+  }
+  return [...cages].sort(compareAscii);
+}
+
+async function resolveRmaTargetCages(
+  db: DbClient,
+  target: { rmaId?: string; serial?: string; lineageId?: string; targetCageId?: string },
+): Promise<string[]> {
+  const locs: string[] = [];
+  const extraCages = new Set<string>();
+  if (target.targetCageId) extraCages.add(target.targetCageId);
+
+  let lineageId = target.lineageId;
+  let serial = target.serial;
+  if (target.rmaId) {
+    const rmaRows = await db.query<{ serial: string; lineage_id: string; replacement_serial: string | null }>(
+      'SELECT serial, lineage_id, replacement_serial FROM rma_case WHERE rma_id = ? LIMIT 1',
+      [target.rmaId],
+    );
+    const r = rmaRows[0];
+    if (r) {
+      if (!serial) serial = String(r.serial);
+      if (!lineageId) lineageId = String(r.lineage_id);
+      if (r.replacement_serial) {
+        const repRows = await db.query<{ location_ref: string }>(
+          'SELECT location_ref FROM serial_unit WHERE serial = ? LIMIT 1',
+          [String(r.replacement_serial)],
+        );
+        if (repRows[0]?.location_ref) locs.push(String(repRows[0].location_ref));
+      }
+    }
+  }
+  if (serial) {
+    const uRows = await db.query<{ location_ref: string; lineage_id: string }>(
+      'SELECT location_ref, lineage_id FROM serial_unit WHERE serial = ? LIMIT 1',
+      [serial],
+    );
+    if (uRows[0]) {
+      locs.push(String(uRows[0].location_ref));
+      if (!lineageId) lineageId = String(uRows[0].lineage_id);
+    }
+  }
+  if (lineageId) {
+    const linUnits = await db.queryLimited<{ location_ref: string }>(
+      'SELECT location_ref FROM serial_unit WHERE lineage_id = ? LIMIT ?',
+      [lineageId],
+      50,
+    );
+    for (const u of linUnits) locs.push(String(u.location_ref));
+  }
+  const fromLocs = await resolveCagesForLocations(db, locs);
+  for (const c of fromLocs) extraCages.add(c);
+  return [...extraCages].sort(compareAscii);
+}
+
 /**
  * Pure injectable factory for ALL `main-resolver` endpoints (`04` §5.11).
  */
@@ -438,6 +555,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         ok: true,
         configured: true,
         opsProjectKey: cfg.opsProjectKey,
+        serviceDeskId: cfg.serviceDeskId ?? null,
         jsmAvailable: cfg.jsmAvailable,
         rovoDisabledOverride: cfg.rovoDisabledOverride,
         halls: hallsRows.map((h) => String(h.hall)),
@@ -926,7 +1044,14 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         }
       }
 
-      return { ok: true, wave, assignments, custodyLegs, retryPlans, cageSignatures };
+      return {
+        ok: true,
+        wave: coerceNumericRow(wave as unknown as Record<string, unknown>, WAVE_BIGINT_KEYS),
+        assignments: assignments.map((a) => coerceNumericRow(a, ASSIGN_BIGINT_KEYS)),
+        custodyLegs: custodyLegs.map((l) => coerceNumericRow(l, LEG_BIGINT_KEYS)),
+        retryPlans: retryPlans.map((r) => coerceNumericRow(r, RETRY_BIGINT_KEYS)),
+        cageSignatures,
+      };
     },
 
     async getCertChunk({ payload }: { payload?: unknown }) {
@@ -1012,7 +1137,11 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
             if (st === 'VERIFIED') verifiedCount++;
           }
         }
-        return { ...w, verified_count: verifiedCount, total_count: totalCount };
+        return {
+          ...coerceNumericRow(w, WAVE_BIGINT_KEYS),
+          verified_count: verifiedCount,
+          total_count: totalCount,
+        };
       };
 
       if (sb.filteredCages.length === 0) {
@@ -1036,12 +1165,29 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       };
     },
 
-    async getIssuePanelData({ payload }: { payload?: unknown }) {
+    async getIssuePanelData({
+      payload,
+      context,
+    }: {
+      payload?: unknown;
+      context?: MainResolverContext;
+    }) {
       const rt = buildRuntime(deps);
       await rt.authz.requireStageA('BROWSE_PROJECTS');
-      const parsed = z.object({ issueKey: z.string().min(1).max(32) }).safeParse(payload);
-      if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid issueKey');
-      const wave = await getWaveByIssueKey(rt.db, parsed.data.issueKey);
+      // On live Forge (`context !== undefined`), derive issueKey strictly from trusted Forge extension context
+      let issueKey: string;
+      if (context !== undefined) {
+        const ctxKey = context.extension?.issue?.key;
+        if (typeof ctxKey !== 'string' || ctxKey.length < 1 || ctxKey.length > 32) {
+          throw new HotswapError('E_NOT_FOUND', 'No Jira issue key found in issue panel context');
+        }
+        issueKey = ctxKey;
+      } else {
+        const parsed = z.object({ issueKey: z.string().min(1).max(32) }).safeParse(payload);
+        if (!parsed.success) throw new HotswapError('E_VALIDATION', 'Invalid issueKey');
+        issueKey = parsed.data.issueKey;
+      }
+      const wave = await getWaveByIssueKey(rt.db, issueKey);
       if (wave) {
         await rt.authz.checkStageBWave(rt.db, String(wave.wave_id), 'BROWSE_PROJECTS', 'REQUIRE_ALL');
         const [assignments, legs, deltaRows] = await Promise.all([
@@ -1057,7 +1203,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           ),
           rt.db.queryLimited<{ ack_state: string }>(
             "SELECT ack_state FROM netbox_delta WHERE jira_issue_key = ? AND ack_state <> 'SUPERSEDED' LIMIT ?",
-            [parsed.data.issueKey],
+            [issueKey],
             200,
           ),
         ]);
@@ -1083,9 +1229,9 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         return {
           ok: true,
           kind: 'WAVE' as const,
-          wave,
+          wave: coerceNumericRow(wave as unknown as Record<string, unknown>, WAVE_BIGINT_KEYS),
           assignments,
-          custodyLegs: legs,
+          custodyLegs: legs.map((l) => coerceNumericRow(l, LEG_BIGINT_KEYS)),
           bridgeState: {
             ackState,
             pendingCount,
@@ -1098,11 +1244,19 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       }
       const rmaRows = await rt.db.queryLimited<Record<string, unknown>>(
         'SELECT rma_id, serial, lineage_id, state, fault_axis, oem_rma_ref, replacement_serial, opened_at FROM rma_case WHERE jira_issue_key = ? LIMIT ?',
-        [parsed.data.issueKey],
+        [issueKey],
         20,
       );
       if (rmaRows.length > 0) {
         const lineageId = String(rmaRows[0]!.lineage_id ?? '');
+        const rmaCages = await resolveRmaTargetCages(rt.db, {
+          rmaId: String(rmaRows[0]!.rma_id ?? ''),
+          serial: String(rmaRows[0]!.serial ?? ''),
+          lineageId: lineageId || undefined,
+        });
+        if (rmaCages.length > 0) {
+          await rt.authz.checkStageBCages(rt.db, rmaCages, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+        }
         let lineage: Record<string, unknown> | null = null;
         let units: Array<Record<string, unknown>> = [];
         let escalationPack: Record<string, unknown> | null = null;
@@ -1570,6 +1724,13 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         listLineageRmaCasesInWindow(rt.db, parsed.data.lineageId, 0, 100),
       ]);
       if (!linRows[0]) throw new HotswapError('E_NOT_FOUND', `Lineage ${parsed.data.lineageId} not found`);
+      const linCages = await resolveCagesForLocations(
+        rt.db,
+        units.map((u) => String(u.location_ref ?? '')),
+      );
+      if (linCages.length > 0) {
+        await rt.authz.checkStageBCages(rt.db, linCages, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+      }
       return { ok: true, lineage: linRows[0], units, rmaCases };
     },
 
@@ -1623,6 +1784,13 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       if (!parsed.success) {
         throw new HotswapError('E_VALIDATION', 'Invalid rmaTransition payload', { issues: parsed.error.issues });
       }
+      const rmaCages = await resolveRmaTargetCages(rt.db, {
+        rmaId: parsed.data.rmaId,
+        targetCageId: parsed.data.replacementMeta?.targetCageId,
+      });
+      if (rmaCages.length > 0) {
+        await rt.authz.checkStageBCages(rt.db, rmaCages, 'EDIT_ISSUES', 'REQUIRE_ALL');
+      }
       const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
       return withResolverIdempotency({
         db: rt.db,
@@ -1668,6 +1836,13 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       if (!parsed.success) {
         throw new HotswapError('E_VALIDATION', 'Invalid recordBurnIn input', { issues: parsed.error.issues });
       }
+      const burnInCages = await resolveRmaTargetCages(rt.db, {
+        serial: parsed.data.serial,
+        rmaId: parsed.data.rmaId ?? undefined,
+      });
+      if (burnInCages.length > 0) {
+        await rt.authz.checkStageBCages(rt.db, burnInCages, 'EDIT_ISSUES', 'REQUIRE_ALL');
+      }
       const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
       return withResolverIdempotency({
         db: rt.db,
@@ -1711,6 +1886,10 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       // generating/persisting a new pack or delivering to Jira requires EDIT_ISSUES (M5).
       if (!parsed.data.jiraIssueKey) {
         await rt.authz.requireStageA('BROWSE_PROJECTS');
+        const packReadCages = await resolveRmaTargetCages(rt.db, { lineageId: parsed.data.lineageId });
+        if (packReadCages.length > 0) {
+          await rt.authz.checkStageBCages(rt.db, packReadCages, 'BROWSE_PROJECTS', 'REQUIRE_ALL');
+        }
         const existing = await rt.db.query<Record<string, unknown>>(
           'SELECT pack_id, lineage_id, lemon_level, sha256, markdown, bundle_json, cover_letter, cover_source, created_at, created_by FROM escalation_pack WHERE lineage_id = ? ORDER BY created_at DESC LIMIT 1',
           [parsed.data.lineageId],
@@ -1732,6 +1911,10 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       }
 
       const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
+      const packWriteCages = await resolveRmaTargetCages(rt.db, { lineageId: parsed.data.lineageId });
+      if (packWriteCages.length > 0) {
+        await rt.authz.checkStageBCages(rt.db, packWriteCages, 'EDIT_ISSUES', 'REQUIRE_ALL');
+      }
       const cfg = await getAppConfigV1(rt.kvs).catch(() => null);
       const res = await generateLemonEscalationPack(
         {
@@ -2309,6 +2492,9 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         profile: parsed.data.profile,
         opsProjectKey: cfg.opsProjectKey,
         actorAaid: admin.accountId,
+        ...(parsed.data.remoteHandsAaids && parsed.data.remoteHandsAaids.length > 0
+          ? { remoteHandsAaids: parsed.data.remoteHandsAaids }
+          : {}),
       };
       const enq = await enqueueJobRow(rt.db, {
         jobId,
@@ -2363,7 +2549,8 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       const admin = await rt.authz.requireAdmin();
       await ensureSchemaReady(rt.db, rt.kvs, `setup-read:${admin.accountId}`);
 
-      const [cfg, cages, custodyKeys, bridgeKeys, heartbeat, ingestUrl, ackUrl, findings] = await Promise.all([
+      const jira = new JiraRestClient(rt.jiraAsUser, { maxCalls: 2 });
+      const [cfg, cages, custodyKeys, bridgeKeys, heartbeat, ingestUrl, ackUrl, findings, desksRes] = await Promise.all([
         getAppConfigV1(rt.kvs).catch(() => null),
         listSpareCages(rt.db, 200),
         listSigningKeys(rt.db, 'CUSTODY'),
@@ -2376,6 +2563,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
           [],
           100,
         ),
+        jira.getServiceDesks().catch(() => ({ ok: false, status: 500, desks: [] })),
       ]);
 
       // NEVER return secret material (`06` §7.2): only key IDs, public keys, and metadata!
@@ -2383,6 +2571,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
         ok: true,
         config: cfg ?? AppConfigV1Schema.parse({}),
         cages,
+        availableDesks: desksRes.desks,
         publicKeys: {
           custody: custodyKeys,
           bridge: bridgeKeys,
@@ -2396,6 +2585,56 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       };
     },
 
+    async 'admin.searchUsers'({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      await rt.authz.requireAdmin();
+      const parsed = z.object({ query: z.string().trim().min(2).max(120) }).safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Enter at least 2 characters to search Jira users');
+      }
+      const jira = new JiraRestClient(rt.jiraAsUser, { maxCalls: 2 });
+      const res = await jira.searchUsers(parsed.data.query, 10);
+      return { ok: true, users: res.users };
+    },
+
+    async 'admin.addRemoteHandsCustomer'({ payload }: { payload?: unknown }) {
+      const rt = buildRuntime(deps);
+      const admin = await rt.authz.requireAdmin();
+      const parsed = z.object({ accountId: z.string().trim().min(1).max(128) }).safeParse(payload);
+      if (!parsed.success) {
+        throw new HotswapError('E_VALIDATION', 'Invalid customer accountId');
+      }
+      const cages = await listSpareCages(rt.db, 200);
+      let updated = 0;
+      for (const c of cages) {
+        let aaids: string[] = [];
+        try {
+          const arr = JSON.parse(String(c.remote_hands_aaids ?? '[]'));
+          if (Array.isArray(arr)) aaids = arr.filter((x): x is string => typeof x === 'string' && x.length > 0);
+        } catch {
+          aaids = [];
+        }
+        if (!aaids.includes(parsed.data.accountId)) {
+          aaids.push(parsed.data.accountId);
+          await rt.db.execute(
+            'UPDATE spare_cage SET remote_hands_aaids = ?, version = version + 1 WHERE cage_id = ?',
+            [JSON.stringify(aaids), String(c.cage_id)],
+          );
+          updated++;
+        }
+      }
+      const nowDb = await rt.db.nowDbMs();
+      await insertAuditLog(rt.db, {
+        auditId: generateUlid({ nowMs: () => nowDb }, rt.prng),
+        actorAaid: admin.accountId,
+        action: 'ADMIN_REMOTE_HANDS_ADDED',
+        subject: parsed.data.accountId,
+        detailsJson: JSON.stringify({ updatedCages: updated, totalCages: cages.length }),
+        nowDbMs: nowDb,
+      });
+      return { ok: true, accountId: parsed.data.accountId, updatedCages: updated, totalCages: cages.length };
+    },
+
     async saveSetup({ payload }: { payload?: unknown }) {
       const rt = buildRuntime(deps);
       const admin = await rt.authz.requireAdmin();
@@ -2404,14 +2643,35 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       if (!parsed.success) {
         throw new HotswapError('E_VALIDATION', 'Invalid setup configuration', { issues: parsed.error.issues });
       }
-      const next = await saveAppConfigV1(rt.kvs, parsed.data);
+      const patch = { ...parsed.data };
+      if (patch.opsProjectKey) {
+        const jira = new JiraRestClient(rt.jiraAsUser, { maxCalls: 3 });
+        const proj = await jira.getProject(patch.opsProjectKey).catch(() => ({ ok: false, status: 502 }));
+        if (!proj.ok) {
+          throw new HotswapError(
+            'E_VALIDATION',
+            `Jira project '${patch.opsProjectKey}' was not found or is not accessible (HTTP ${proj.status}). Select an existing project key.`,
+            { projectKey: patch.opsProjectKey, status: proj.status },
+          );
+        }
+        if (!patch.serviceDeskId) {
+          const desks = await jira.getServiceDesks().catch(() => ({ ok: false, status: 500, desks: [] }));
+          const match = desks.desks.find(
+            (d) => d.projectKey.toUpperCase() === patch.opsProjectKey!.toUpperCase(),
+          );
+          if (match?.id) {
+            patch.serviceDeskId = match.id;
+          }
+        }
+      }
+      const next = await saveAppConfigV1(rt.kvs, patch);
       const nowDb = await rt.db.nowDbMs();
       await insertAuditLog(rt.db, {
         auditId: generateUlid({ nowMs: () => nowDb }, rt.prng),
         actorAaid: admin.accountId,
         action: 'ADMIN_SETUP_SAVED',
         subject: next.opsProjectKey ?? 'config:v1',
-        detailsJson: JSON.stringify({ updatedKeys: Object.keys(parsed.data) }),
+        detailsJson: JSON.stringify({ updatedKeys: Object.keys(patch) }),
         nowDbMs: nowDb,
       });
       return { ok: true, config: next };
@@ -2568,7 +2828,7 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
 
     async getValidatorHeartbeat() {
       const rt = buildRuntime(deps);
-      await rt.authz.requireStageA('BROWSE_PROJECTS');
+      await rt.authz.requireAdmin();
       const heartbeat = await getValidatorHeartbeat(rt.db);
       return { ok: true, heartbeat };
     },
@@ -2678,7 +2938,12 @@ const resolver = new Resolver();
 const liveHandlers = createMainResolverHandlers();
 
 for (const [name, fn] of Object.entries(liveHandlers)) {
-  resolver.define(name, async (req) => fn({ payload: req.payload }));
+  resolver.define(name, async (req) =>
+    (fn as (arg: { payload?: unknown; context?: MainResolverContext }) => Promise<unknown>)({
+      payload: req.payload,
+      context: req.context as MainResolverContext | undefined,
+    }),
+  );
 }
 
 export const handler = resolver.getDefinitions();

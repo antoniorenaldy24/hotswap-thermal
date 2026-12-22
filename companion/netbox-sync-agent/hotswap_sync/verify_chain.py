@@ -207,6 +207,7 @@ def verify_stitched_exports(
     *,
     pinned_pubkeys: Mapping[str, str] | None = None,
     state: AgentState | None = None,
+    allow_unsigned: bool = False,
 ) -> VerifyChainSummary:
     """Verifies one or more stitched sealed custody exports for a single cage (`C2-P6`, `T-CLI-11`)."""
     if not bundles:
@@ -432,6 +433,11 @@ def verify_stitched_exports(
                     )
                 root_sig_status = "VALID"
             else:
+                if pinned_pubkeys and not allow_unsigned:
+                    raise CliError(
+                        ExitCode.SIG_INVALID,
+                        f"Refusing UNSIGNED root head on cage {cage_id} seq={head.seq} while --pubkey is pinned (pass --allow-unsigned to permit outage mode)",
+                    )
                 root_sig_status = "UNSIGNED"
                 warnings.append(f"Export #{idx + 1} head seq={head.seq} is UNSIGNED")
 
@@ -448,12 +454,12 @@ def verify_stitched_exports(
         prev_bundle_end_intent = head.headIntentId
 
     final_head = ordered[-1].head
-    if state is not None:
+    if state is not None and root_sig_status == "VALID" and final_head.signedRootB64:
         state.check_and_record_witness(
             cage_id,
             final_head.seq,
             final_head.headHash,
-            final_head.signedRootB64 or "",
+            final_head.signedRootB64,
         )
         state.save()
 

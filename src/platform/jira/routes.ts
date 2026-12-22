@@ -177,6 +177,49 @@ export class JiraRestClient {
     };
   }
 
+  async getProject(
+    projectKey: string,
+  ): Promise<{ ok: boolean; status: number; key?: string; name?: string }> {
+    const res = await this.request(route`/rest/api/3/project/${projectKey}`);
+    if (!res.ok) return { ok: false, status: res.status };
+    const body = (await res.json()) as { key?: string; name?: string };
+    return {
+      ok: true,
+      status: res.status,
+      key: typeof body.key === 'string' ? body.key : undefined,
+      name: typeof body.name === 'string' ? body.name : undefined,
+    };
+  }
+
+  async searchUsers(
+    query: string,
+    maxResults = 10,
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    users: Array<{ accountId: string; displayName: string; emailAddress?: string; accountType?: string }>;
+  }> {
+    const res = await this.request(
+      route`/rest/api/3/user/search?query=${query}&maxResults=${String(maxResults)}`,
+    );
+    if (!res.ok) return { ok: false, status: res.status, users: [] };
+    const body = (await res.json()) as Array<{
+      accountId?: string;
+      displayName?: string;
+      emailAddress?: string;
+      accountType?: string;
+    }>;
+    const users = (Array.isArray(body) ? body : [])
+      .filter((u) => typeof u.accountId === 'string' && u.accountId.length > 0)
+      .map((u) => ({
+        accountId: String(u.accountId),
+        displayName: String(u.displayName ?? u.accountId),
+        ...(typeof u.emailAddress === 'string' ? { emailAddress: u.emailAddress } : {}),
+        ...(typeof u.accountType === 'string' ? { accountType: u.accountType } : {}),
+      }));
+    return { ok: true, status: res.status, users };
+  }
+
   /**
    * Stage-B single-call project permission lookup (`04` §5.4):
    * `POST /rest/api/3/permissions/project` with `{ permissions: [...] }` -> returns permitted project keys.

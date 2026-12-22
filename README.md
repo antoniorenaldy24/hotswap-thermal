@@ -59,7 +59,7 @@ When a GPU drops off the PCIe bus (`XID 79`) inside a 1,024-GPU synchronous trai
 npm ci
 npm run gates
 ```
-Runs: `typecheck` (backend + UI), `eslint` (incl. `no-asapp-in-mcp` & `no-raw-sql-interp`), `depcruise`, `build:migrations`, `check-manifest`, `check-ddl`, `copy-lint`, `check-custody-deletes`, `mcp-closure-report`, `schemas`, `build:ui`, `check-ui-dist`, and `vitest run` (all Core, DB/Concurrency, App, Entrypoint, UI, Cross-Language Parity, and `L-01..L-15` / `T-PERF-01..10` tests).
+Runs: `typecheck` (backend + UI), `eslint` (incl. `no-asapp-in-mcp` & `no-raw-sql-interp`), `depcruise`, `build:migrations`, `check-manifest`, `check-ddl`, `copy-lint`, `check-custody-deletes`, `mcp-closure-report`, `schemas`, `build:ui`, `check-ui-dist`, and `vitest run` (all Core, SQLite TiDB-emulation DB/Concurrency, App, Entrypoint, UI DOM, Cross-Language TS↔Python Parity, and in-process `L-01..L-15` / `T-PERF-01..10` integration tests with faked Atlassian ports).
 
 ### 2. Run Apache-2.0 Companion Python CLI Suite
 ```bash
@@ -71,9 +71,17 @@ python -m pytest -v
 ### 3. Deploy & Verify Runs on Atlassian Eligibility
 ```bash
 forge lint
-forge deploy -e development --non-interactive
-forge eligibility
+forge deploy -e production --non-interactive
+forge eligibility -e production
 ```
+
+---
+
+## Known Limitations (Transparent Engineering Posture)
+
+- **Crash-recovery & contention testing:** Crash-recovery paths (`P-REAPER`, concurrent commit/scan retries) are verified in our in-process SQLite TiDB emulation harness; live high-contention Forge TiDB hardening is ongoing.
+- **Realtime hint privacy:** The `@forge/realtime` hint channel carries entity IDs only; all UI payloads are re-fetched under `asUser()` Stage-A/B authorization.
+- **DCGM & NetBox import scope:** DCGM thermal-violation rate detection assumes ≥60 s polling intervals, diagnostic log parsing is conservative, and `netbox-sync-agent snapshot push --from netbox` expects canonical slot naming (`H1.C2.R12.N03.G04`).
 
 ---
 
