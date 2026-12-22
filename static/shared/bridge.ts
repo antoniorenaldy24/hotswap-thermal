@@ -61,6 +61,24 @@ export async function openHostPath(relPath: string): Promise<boolean> {
   }
 }
 
+/** Navigates to another Forge module in the same app (e.g., `rack-wall-page` or `hotswap-admin`) via `@forge/bridge` `router.navigate`. */
+export async function navigateToForgeModule(moduleKey: string): Promise<boolean> {
+  if (typeof window !== 'undefined' && window.__HOTSWAP_MOCK_BRIDGE__) {
+    if (window.__HOTSWAP_MOCK_BRIDGE__.openRouterUrl) {
+      await window.__HOTSWAP_MOCK_BRIDGE__.openRouterUrl(`module:${moduleKey}`);
+      return true;
+    }
+    return false;
+  }
+  try {
+    const { router } = await loadForgeBridge();
+    await router.navigate({ target: 'module', moduleKey } as Parameters<typeof router.navigate>[0]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 declare global {
   interface Window {
     __HOTSWAP_MOCK_BRIDGE__?: MockBridgePort;

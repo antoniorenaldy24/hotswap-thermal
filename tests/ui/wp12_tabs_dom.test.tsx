@@ -18,9 +18,10 @@
  */
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GREEDY_BASELINE_LABEL } from '../../src/core/explain';
 import { computeLotPosterior } from '../../src/core/hazardEngine';
 import LogDriftTab from '../../static/rack-wall/src/tabs/LogDriftTab';
-import McpCaptainTab from '../../static/rack-wall/src/tabs/McpCaptainTab';
+import McpCaptainTab, { SafeMarkdownBlock } from '../../static/rack-wall/src/tabs/McpCaptainTab';
 import RmaLotsTab from '../../static/rack-wall/src/tabs/RmaLotsTab';
 import WavesTab from '../../static/rack-wall/src/tabs/WavesTab';
 
@@ -206,36 +207,38 @@ describe('WP-12 Sheet 2/5 — WavesTab (cost60 Conversion, QR Cut-Sheet, Signatu
       <WavesTab hall="H1" opsProjectKey="ITO" jsmAvailable={false} canEdit />,
     );
 
-    // 1. Wave list + EXACT cost60-converted $ savings ($10.00 / $2.00, NOT $600.00!) + progress bar + Greedy baseline copy
+    // 1. Wave list + EXACT cost60-converted $ savings ($10.00 / $2.00, NOT $600.00!) + progress bar + verbatim Greedy baseline copy
     const waveRow = await waitFor(() => getByTestId(`wave-row-${waveId}`));
     expect(waveRow.textContent).toContain('$10.00');
     expect(waveRow.textContent).toContain('$2.00');
     expect(waveRow.textContent).not.toContain('$600');
-    expect(waveRow.querySelector('progress')).toBeTruthy();
-    expect(getByTestId('waves-greedy-baseline').textContent).toContain('Greedy baseline =');
+    expect(waveRow.querySelector('[role="progressbar"]')).toBeTruthy();
+    expect(getByTestId('waves-greedy-baseline').textContent).toContain(GREEDY_BASELINE_LABEL);
 
-    // 2. Client-side QR SVG generated without external URLs
+    // 2. Client-side QR SVG generated without external URLs + 0 of 1 verified renders exact 0% fill (`P1-4`)
     await waitFor(() => expect(getByTestId('cutsheet-qr-box')).toBeTruthy());
+    expect(getByTestId('wave-progress-bar').querySelector('[data-pct]')?.getAttribute('data-pct')).toBe('0');
     const qrSvg = getByTestId('cutsheet-qr-box').querySelector('svg');
     expect(qrSvg?.querySelector('path')?.getAttribute('d')?.length).toBeGreaterThan(20);
 
     // 3. Custody timeline distinguishes PORTAL vs NOC_SIMULATED + shows block signature state
     expect(getByTestId('custody-channel-NOC_SIMULATED').className).toContain('hs-chip-warn');
     expect(getByTestId('custody-channel-PORTAL').className).toContain('hs-chip-ok');
-    expect(getAllByTestId('custody-sig-SPC-B')[0]?.textContent).toContain('SIGNED (cus-live-01)');
+    expect(getAllByTestId('custody-sig-SPC-B')[0]?.textContent).toContain('Signed (cus-live-01)');
 
     // 4. Verify chain for this wave
     fireEvent.click(getByTestId('btn-verify-wave-chain'));
-    await waitFor(() => expect(getByTestId('chain-verify-result').textContent).toContain('VALID ✓'));
+    await waitFor(() => expect(getByTestId('chain-verify-result').textContent).toContain('Verified ✓'));
 
-    // 5. Auto-shown Simulator deduplicates to latest attempt #1 only AND shows LIQUID_CDU checklist
+    // 5. Auto-shown Simulator deduplicates to latest attempt #1 only AND shows LIQUID_CDU checklist + per-row Simulate scan button
+    expect(getByTestId('btn-sim-scan-H1.C4.R25.N01.G00')).toBeTruthy();
     expect(getByTestId('simulated-noc-banner').textContent).toContain('Simulated (NOC)');
     const simCards = getByTestId('noc-simulator-panel').querySelectorAll('[data-testid^="portal-card-"]');
     expect(simCards.length).toBe(1);
     expect(getByTestId('noc-simulator-panel').textContent).toContain('CDU quick-disconnects closed');
 
-    // 6. RMA Lineage Concentric Rings (`LEMON ×2` badge + segment click + Escalation Pack sha256)
-    await waitFor(() => expect(getByTestId('lemon-ring-badge').textContent).toContain('LEMON ×2'));
+    // 6. RMA Lineage Concentric Rings (`Lemon ×2` badge + segment click + Escalation Pack sha256)
+    await waitFor(() => expect(getByTestId('lemon-ring-badge').textContent).toContain('Lemon ×2'));
     const firstSeg = container.querySelector('[data-lineage-seg]');
     fireEvent.click(firstSeg!);
     await waitFor(() => expect(getByTestId('lineage-segment-evidence')).toBeTruthy());
@@ -344,7 +347,11 @@ describe('WP-12 Sheet 3/5 — RmaLotsTab (Zero Drag-Drop, Authoritative Server B
     expect(passCall.evidence?.diagLevel).toBeUndefined();
     expect(passCall.evidence?.soakElapsed).toBeUndefined();
 
-    // 3. Forest Plot SVG + vertical theta = 5.0% dashed threshold line
+    // 3. Forest Plot SVG precedes RMA Evidence Board in DOM (`P1-3`), with headline + vertical theta = 5.0% dashed line
+    const forestSec = getByTestId('lot-forest-section');
+    const rmaBoard = getByTestId('rma-evidence-board');
+    expect(Boolean(forestSec.compareDocumentPosition(rmaBoard) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(getByTestId('lot-forest-headline').textContent).toContain('1 lot quarantined');
     expect(getByTestId('lot-forest-svg')).toBeTruthy();
     expect(getByTestId('forest-theta-line')).toBeTruthy();
     expect(getByTestId('forest-row-LOT-BAD-01')).toBeTruthy();
@@ -507,7 +514,7 @@ describe('WP-12 Sheet 4/5 — LogDriftTab (Hero Bad-Bay Sample, 4-Leg RECONCILE 
     await waitFor(() => expect(getByTestId('parse-result-table')).toBeTruthy());
     const parseCall = calls.find((c) => c.fn === 'parseLog')?.payload as { text: string };
     expect(parseCall.text).toContain('0000:7b:00');
-    expect(container.querySelector('tr[data-axis="APP_IGNORED"] del')?.textContent).toContain('no hardware action');
+    expect(container.querySelector('tr[data-axis="APP_IGNORED"] del')?.textContent).toContain('No hardware action');
 
     // 2. Commit signals -> triggers Beat 1 callback
     fireEvent.click(getByTestId('btn-commit-signals'));
@@ -527,9 +534,29 @@ describe('WP-12 Sheet 4/5 — LogDriftTab (Hero Bad-Bay Sample, 4-Leg RECONCILE 
 
     // 5. Bridge Viewer renders JQL, Ed25519 signature chip, and part list with byte sizes on mount
     expect(getByTestId('bridge-jql-text').textContent).toBe('issue.property[hotswap_dcim].ackState = "PENDING"');
-    expect(getByTestId('bridge-signature-chip').textContent).toContain('SIGNED (brg-01)');
+    expect(getByTestId('bridge-signature-chip').textContent).toContain('Signed (brg-01)');
     expect(getByTestId('bridge-parts-table').textContent).toContain('hotswap_dcim_patches_01');
     expect(getByTestId('bridge-parts-table').textContent).toContain('1,842 B');
+  });
+
+  it('distinguishes never-run drift state from zero-drift and triggers startDriftRun via Run drift check button (P0-2)', async () => {
+    const calls: string[] = [];
+    setMockBridge(async (fn) => {
+      calls.push(fn);
+      if (fn === 'getDriftRun') return { ok: true, run: null, findings: [] };
+      if (fn === 'getBridgeState') {
+        return { ok: true, jql: 'issue.property[hotswap_dcim].ackState = "PENDING"', cages: [], headerProperty: null, deltas: [], lastAckAt: null };
+      }
+      if (fn === 'startDriftRun') return { ok: true, jobId: '01J0000000000000000000DJ01', coalesced: false, runId: '01J0000000000000000000DR01' };
+      if (fn === 'getJob') return { ok: true, job: { status: 'DONE' } };
+      return { ok: true };
+    });
+
+    const { getByTestId, queryByTestId } = render(<LogDriftTab hall="H1" opsProjectKey="ITO" canEdit />);
+    await waitFor(() => expect(getByTestId('drift-never-run').textContent).toContain("Drift check hasn't run yet."));
+    expect(queryByTestId('drift-donut-svg')).toBeNull();
+    fireEvent.click(getByTestId('btn-run-drift-check'));
+    await waitFor(() => expect(calls).toContain('startDriftRun'));
   });
 });
 
@@ -596,11 +623,11 @@ describe('WP-12 Sheet 5/5 — McpCaptainTab (Capability Banner, 9-Tool Jitless Z
     expect(editor.value).toContain('DEMO-H200-90008');
 
     fireEvent.input(editor, { target: { value: '{"serial": "x"}' } });
-    expect(getByTestId('mcp-schema-status').textContent).toContain('INVALID');
+    expect(getByTestId('mcp-schema-status').textContent).toContain('Schema invalid');
     expect((getByTestId('btn-mcp-execute') as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.input(editor, { target: { value: '{"serial": "DEMO-H200-90008"}' } });
-    expect(getByTestId('mcp-schema-status').textContent).toContain('VALID');
+    expect(getByTestId('mcp-schema-status').textContent).toContain('Schema valid');
     fireEvent.click(getByTestId('btn-mcp-execute'));
     await waitFor(() => expect(getByTestId('mcp-trace-pane').textContent).toContain('BROWSE_PROJECTS'));
     expect(fnSpy).not.toHaveBeenCalled();
@@ -617,5 +644,28 @@ describe('WP-12 Sheet 5/5 — McpCaptainTab (Capability Banner, 9-Tool Jitless Z
     expect(calls.some((c) => c.fn === 'mcpConsoleExecute' && (c.payload as { tool: string }).tool === 'commit-wave')).toBe(
       true,
     );
+  });
+
+  it('renders SafeMarkdownBlock headings, pipe tables, bold, and inline code with zero raw markdown markers or scripts (UI-V2-10)', () => {
+    const md = [
+      '## Quarantined Lots',
+      'Lot `LOT-H200-2609B` is **quarantined** above `5.0%`.',
+      '',
+      '| Lot | Failed | Mean |',
+      '| --- | --- | --- |',
+      '| `LOT-H200-2609B` | 14/64 | 11.1% |',
+      '',
+      '1. Inspect `H1.C2.R12.N03.G04`',
+      '<img src=x onerror=alert(1)>',
+    ].join('\n');
+    const view = render(<SafeMarkdownBlock text={md} />);
+    expect(view.container.querySelector('h3')?.textContent).toBe('Quarantined Lots');
+    expect(view.container.querySelector('table tbody tr td')?.textContent).toBe('LOT-H200-2609B');
+    expect(view.container.querySelector('strong')?.textContent).toBe('quarantined');
+    expect(view.container.querySelectorAll('code').length).toBeGreaterThanOrEqual(3);
+    expect(view.container.querySelectorAll('img, script').length).toBe(0);
+    expect(view.container.textContent).not.toContain('| --- |');
+    expect(view.container.textContent).not.toContain('## ');
+    expect(view.container.textContent).not.toContain('`LOT-H200-2609B`');
   });
 });

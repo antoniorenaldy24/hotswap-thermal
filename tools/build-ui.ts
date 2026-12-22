@@ -21,7 +21,7 @@ const rackWallDist = path.join(rackWallRoot, 'dist');
 const portalRoot = path.join(repoRoot, 'static', 'portal-cutsheet');
 const portalDist = path.join(portalRoot, 'dist');
 
-const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#56D4F5" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><rect x="2" y="2" width="20" height="20" fill="#0B0F14"/><path d="M6 8h12M6 12h12M6 16h12M10 6v12M14 6v12"/></svg>\n`;
+const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#56D4F5" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><rect x="2" y="2" width="20" height="20" fill="#0E0F10"/><path d="M6 8h12M6 12h12M6 16h12M10 6v12M14 6v12"/></svg>\n`;
 
 function cleanDir(dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true });

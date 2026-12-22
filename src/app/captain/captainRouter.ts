@@ -20,6 +20,7 @@ import {
   type McpEnvelope,
   type McpToolName,
 } from '../../contracts/index';
+import { LOT_ALPHA_0, LOT_BETA_0, LOT_N_MIN, LOT_THETA } from '../../core/hazardEngine';
 import type { DbClient } from '../../db/client';
 import type { LlmAdapter } from '../../platform/llm';
 import { generateGroundedNarration } from '../narration/narrationService';
@@ -130,7 +131,10 @@ export function routeCaptainIntentDeterministic(question: string): CaptainIntent
 
   // 4. `lot-health` (checked before `where-is-serial` so LOT-* never misroutes; strip LOT-* before scanning skuClass, B9/B13)
   const lotMatch = LOT_RE.exec(q)?.[0];
-  if (lotMatch || /\blot\b|\bposterior\b|\bquarantin(?:e|ed)\s+lot|\bbeta\b|\bcredible\s+interval\b/.test(low)) {
+  if (
+    lotMatch ||
+    /\blots?\b|\bposterior\b|\bquarantin(?:e|ed)\s+lots?\b|\bbeta[- ]?binomial\b|\bcredible\s+interval\b/.test(low)
+  ) {
     const withoutLot = lotMatch ? q.replace(new RegExp(LOT_RE.source, 'gi'), ' ') : q;
     // Only filter by exact full SKU class (never bare family like `H200`, which would match 0 exact sku_class rows, B13)
     const skuMatch = FULL_SKU_CLASS_RE.exec(withoutLot)?.[0];
@@ -351,15 +355,74 @@ export function buildCaptainFactSheet(
     if (typeof chain.headSeq === 'number') numbers.push(chain.headSeq);
     if (typeof chain.signature === 'string') facts.chainSignature = chain.signature;
   } else if (tool === 'lot-health') {
-    const lots = Array.isArray(data.lots) ? (data.lots as Array<Record<string, unknown>>) : [];
+    const rawLots = Array.isArray(data.lots) ? (data.lots as Array<Record<string, unknown>>) : [];
+    const statusPriority = (st: unknown): number =>
+      st === 'QUARANTINED' ? 0 : st === 'WATCH' ? 1 : st === 'RELEASED_OVERRIDE' ? 2 : 3;
+    const lots = rawLots.slice().sort((a, b) => {
+      const pa = statusPriority(a.status);
+      const pb = statusPriority(b.status);
+      if (pa !== pb) return pa - pb;
+      return Number(b.pMeanPpm ?? 0) - Number(a.pMeanPpm ?? 0);
+    });
+    const rule = (data.rule && typeof data.rule === 'object' ? data.rule : {}) as Record<string, unknown>;
+    const theta = typeof rule.theta === 'number' && Number.isFinite(rule.theta) ? rule.theta : LOT_THETA;
+    const nMin = typeof rule.nMin === 'number' && Number.isFinite(rule.nMin) ? rule.nMin : LOT_N_MIN;
+    const alpha0 = typeof rule.alpha0 === 'number' && Number.isFinite(rule.alpha0) ? rule.alpha0 : LOT_ALPHA_0;
+    const beta0 = typeof rule.beta0 === 'number' && Number.isFinite(rule.beta0) ? rule.beta0 : LOT_BETA_0;
+    const thetaPct = Number((theta * 100).toFixed(1));
+    const thetaStr = `${thetaPct.toFixed(1)}%`;
+
     counts.slots = lots.length;
     facts.lotCount = lots.length;
+    facts.quarantineThresholdPct = thetaPct;
+    facts.minSampleSize = nMin;
+    facts.quarantineRule = `n_eff >= ${nMin} and lower 95% CrI > ${thetaStr} (Beta-Binomial prior alpha0=${alpha0}, beta0=${beta0})`;
+    numbers.push(lots.length, thetaPct, nMin, 95, alpha0, beta0);
+    displayStrings.push(thetaStr, '95%');
+
+    const quarantinedIds: string[] = [];
+    const watchIds: string[] = [];
+
     for (const l of lots.slice(0, 15)) {
-      if (typeof l.lotId === 'string') ids.add(l.lotId);
-      if (typeof l.k === 'number') numbers.push(l.k);
-      if (typeof l.nEff === 'number') numbers.push(l.nEff);
-      if (typeof l.display === 'string') displayStrings.push(l.display.slice(0, 64));
+      const lotId = typeof l.lotId === 'string' ? l.lotId : '';
+      const sku = typeof l.sku === 'string' ? l.sku : '';
+      const status = typeof l.status === 'string' ? l.status : 'OK';
+      if (lotId) ids.add(lotId);
+      if (sku) ids.add(sku);
+      if (status === 'QUARANTINED' && lotId) quarantinedIds.push(lotId);
+      if (status === 'WATCH' && lotId) watchIds.push(lotId);
+
+      const k = typeof l.k === 'number' ? l.k : 0;
+      const nEff = typeof l.nEff === 'number' ? l.nEff : 0;
+      numbers.push(k, nEff);
+      displayStrings.push(`${k}/${nEff}`);
+
+      const hasPpm = typeof l.pMeanPpm === 'number' && typeof l.pLoPpm === 'number' && typeof l.pHiPpm === 'number';
+      if (hasPpm) {
+        const meanPct = Number((Number(l.pMeanPpm) / 10_000).toFixed(1));
+        const loPct = Number((Number(l.pLoPpm) / 10_000).toFixed(1));
+        const hiPct = Number((Number(l.pHiPpm) / 10_000).toFixed(1));
+        numbers.push(meanPct, loPct, hiPct);
+        displayStrings.push(`${meanPct.toFixed(1)}%`, `${loPct.toFixed(1)}%`, `${hiPct.toFixed(1)}%`);
+        if (lotId) {
+          facts[`lot_${lotId}`] =
+            `${status}${sku ? ` (${sku})` : ''}: ${k}/${nEff} failed, mean ${meanPct.toFixed(1)}%, 95% CrI ${loPct.toFixed(1)}%-${hiPct.toFixed(1)}%`.slice(
+              0,
+              400,
+            );
+        }
+      } else if (typeof l.display === 'string') {
+        displayStrings.push(l.display.slice(0, 64));
+        if (lotId) {
+          facts[`lot_${lotId}`] = `${status}${sku ? ` (${sku})` : ''}: ${l.display}`.slice(0, 400);
+        }
+      }
     }
+
+    numbers.push(quarantinedIds.length, watchIds.length);
+    facts.quarantinedCount = quarantinedIds.length;
+    facts.quarantinedLots = quarantinedIds.length > 0 ? quarantinedIds.join(', ') : 'none';
+    facts.watchLots = watchIds.length > 0 ? watchIds.join(', ') : 'none';
   } else if (tool === 'parse-nvidia-log') {
     const sigs = Array.isArray(data.signals) ? (data.signals as Array<Record<string, unknown>>) : [];
     counts.faults = sigs.length;
@@ -450,7 +513,7 @@ export async function executeCaptainAsk(params: {
     markdown: narrated.markdown,
     source: narrated.source,
     model: narrated.model,
-    factsUsed: [tool, envelope.requestId, ...factSheet.ids.slice(0, 8)],
+    factsUsed: [...new Set([tool, ...factSheet.ids.slice(0, 9)])],
     envelope,
   };
 }

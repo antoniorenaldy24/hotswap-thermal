@@ -1,16 +1,12 @@
 /**
- * Dual Certificate Push Drawer (`05_UI_UX_REALTIME_DEMO.md` §6.4, `UI-D7`, `UI-D8`, `T-UX-14..16`).
+ * Dual Certificate Push Drawer (`05` v2.2 §6.4, `UI-D7`, `UI-D8`, `UI-V2-07` §5.4, `T-UX-14..16`).
  *
- * Includes:
- * 1. Signature Guilloche Security-Printed Rosette Seal (`GuillocheSeal`) driven by real Worker progress
- * 2. L1, L2, L3 summary rows + `sha256` with sandbox-safe `CopyButton`
- * 3. "Re-verify in my browser" button executing `./verify.worker.js` (same pure `src/core/*` code)
- * 4. Log-scale Reduced-Cost Histogram with `min rc`
- * 5. Virtualized Potentials Table (`node id`, `u`)
- * 6. Local-only "Tamper test" (`Perturb a potential by -1` / `Swap two assignments`) fracturing
- *    the violating Guilloche ring segments red + `Reset` re-knitting cleanly (server copy untouched)
- * 7. "Download certificate JSON" via sandbox-safe native `<dialog>` (`JsonExportDialog`)
- * 8. Exact Dual Optimality Theorem text (`03` §4.4.5)
+ * Carbon Sheet upgrades:
+ * - Unboxed 220px security-printed Guilloche rosette seal at top with `Verify in my browser` and
+ *   `Tamper test` (`Perturb a potential by −1`, `Swap two assignments`, `Reset copy`) directly underneath
+ *   above the fold!
+ * - Clear tamper failure prose: `maxViolation N on K arcs. The certificate no longer holds.`
+ * - Zero JSX `style={{}}` props (histogram bar widths & virtualized potentials positioning via `setCssVars`).
  */
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { DualCertificateV1 } from '../../../../src/contracts/certificate';
@@ -21,6 +17,7 @@ import {
   type DetailedCertReport,
   type TamperKind,
 } from '../../../shared/certVerifyCore';
+import { setCssVars, useCssVars } from '../../../shared/domStyle';
 import { CopyButton, JsonExportDialog } from '../../../shared/FallbackModals';
 import { GuillocheSeal, type GuillocheSealStatus } from '../../../shared/GuillocheSeal';
 import { verifyDualCertificateInBrowser } from '../../../shared/verifyClient';
@@ -28,12 +25,11 @@ import { verifyDualCertificateInBrowser } from '../../../shared/verifyClient';
 export interface CertificateDrawerProps {
   waveId: string;
   certSha256: string;
-  /** Optional pre-loaded certificate (for tests or immediate inspection without extra chunk round-trips) */
   initialCert?: DualCertificateV1 | null;
   onClose: () => void;
 }
 
-const ROW_HEIGHT = 24;
+const ROW_HEIGHT = 28;
 const VIEW_HEIGHT = 196;
 
 export function CertificateDrawer({ waveId, certSha256, initialCert = null, onClose }: CertificateDrawerProps) {
@@ -54,6 +50,9 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
   const [scrollTop, setScrollTop] = useState(0);
 
   const mountedRef = useRef(true);
+  const virtSpacerRef = useRef<HTMLDivElement>(null);
+  const virtSliceRef = useRef<HTMLTableElement>(null);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -87,7 +86,6 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
     }
   };
 
-  // Download chunks from `getCertChunk` on open (if not pre-supplied) and verify in browser Worker
   useEffect(() => {
     if (initialCert) {
       setOriginalCert(initialCert);
@@ -145,10 +143,7 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
     void runVerify(originalCert);
   };
 
-  const violatingBucketSet = useMemo(
-    () => new Set<number>(report?.violatingBuckets ?? []),
-    [report],
-  );
+  const violatingBucketSet = useMemo(() => new Set<number>(report?.violatingBuckets ?? []), [report]);
 
   const sealStatus: GuillocheSealStatus = verifying
     ? 'VERIFYING'
@@ -163,29 +158,45 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
     return Math.max(1, ...report.histogram.map((b) => b.count));
   }, [report]);
 
-  // Virtualized Potentials window
   const totalNodes = activeCert?.nodes.length ?? 0;
   const startRow = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 2);
   const visibleCount = Math.ceil(VIEW_HEIGHT / ROW_HEIGHT) + 5;
   const endRow = Math.min(totalNodes, startRow + visibleCount);
 
+  useCssVars(virtSpacerRef, { '--hs-virt-total-h': `${totalNodes * ROW_HEIGHT}px` });
+  useCssVars(virtSliceRef, { '--hs-virt-top': `${startRow * ROW_HEIGHT}px` });
+
   return (
     <aside class="hs-drawer" aria-label="Dual optimality certificate verifier" data-testid="certificate-drawer">
       <div class="hs-drawer-head">
-        <div>
-          <div class="hs-meta">DUAL OPTIMALITY CERTIFICATE</div>
-          <div class="hs-mono" style={{ fontSize: '12px', fontWeight: 600, color: 'var(--hs-optimal)' }}>
-            WAVE {waveId.slice(0, 12)} · SHA8:{certSha256.slice(0, 8)}
+        <div class="hs-col-tight">
+          <div class="hs-section-title">Certificate</div>
+          <div
+            class={`hs-label ${
+              sealStatus === 'FRACTURED'
+                ? 'hs-text-fault'
+                : sealStatus === 'VERIFIED'
+                  ? 'hs-cert-accent'
+                  : 'hs-ink-2'
+            }`}
+          >
+            {sealStatus === 'FRACTURED'
+              ? 'Tamper detected — proof failed'
+              : sealStatus === 'VERIFIED'
+                ? 'Optimal ✓ Dual certificate verified'
+                : sealStatus === 'VERIFYING'
+                  ? 'Verifying dual certificate…'
+                  : 'Dual certificate ready'}
           </div>
         </div>
-        <button type="button" class="hs-btn hs-btn-icon" aria-label="Close certificate drawer" onClick={onClose}>
+        <button type="button" class="hs-btn hs-btn-quiet hs-btn-icon" aria-label="Dismiss" onClick={onClose}>
           ×
         </button>
       </div>
 
       <div class="hs-drawer-body">
-        {/* 1. Signature Guilloche Security-Printed Rosette Seal (UI-D7) */}
-        <div class="hs-section" style={{ alignItems: 'center' }}>
+        {/* 1. Unboxed 220px Security-Printed Guilloche Seal + Verify & Tamper Test above the fold (§5.4) */}
+        <div class="hs-col hs-drawer-section">
           <GuillocheSeal
             certSha256={report?.verification.certSha256 ?? certSha256}
             status={sealStatus}
@@ -197,74 +208,33 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
             size="full"
           />
 
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+          <div class="hs-row-wrap">
             <button
               type="button"
-              class="hs-btn hs-btn-primary"
+              class="hs-btn hs-btn-cert"
               disabled={!activeCert || verifying || loadingChunks}
               onClick={() => activeCert && void runVerify(activeCert)}
               data-testid="btn-reverify-browser"
             >
-              {verifying ? 'Verifying in Browser…' : 'Re-verify in my browser'}
+              {verifying ? 'Verifying in browser…' : 'Verify in my browser'}
             </button>
-            <button
-              type="button"
-              class="hs-btn"
-              disabled={!activeCert}
-              onClick={() => setExportOpen(true)}
-            >
-              Download certificate JSON
+            <button type="button" class="hs-btn" disabled={!activeCert} onClick={() => setExportOpen(true)}>
+              Download certificate
             </button>
           </div>
 
-          {loadingChunks && <div class="hs-meta">Downloading certificate chunks ({chunkProgress ?? '…'})</div>}
-          {error && (
-            <div class="hs-meta" style={{ color: 'var(--hs-fault)' }}>
-              {error}
-            </div>
-          )}
+          {loadingChunks && <div class="hs-note">Downloading certificate chunks ({chunkProgress ?? '…'})</div>}
+          {error && <div class="hs-label hs-text-fault">{error}</div>}
         </div>
 
-        {/* 2. L1 / L2 / L3 Proof Summary Rows + Copyable SHA-256 */}
-        <div class="hs-section">
-          <h3 class="hs-section-title">VERIFICATION LEVELS (L1 · L2 · L3)</h3>
-          <dl class="hs-explain-kv">
-            <dt>L1 · Primal Feasibility &amp; Flow Conservation</dt>
-            <dd style={{ color: report?.verification.conservationOk ? 'var(--hs-verified)' : 'var(--hs-fault)' }}>
-              {report ? (report.verification.conservationOk ? 'PASS' : 'FAIL') : '—'}
-            </dd>
-            <dt>L1 · Dual Complementary Slackness (maxViolation)</dt>
-            <dd style={{ color: report?.verification.maxViolation === 0 ? 'var(--hs-verified)' : 'var(--hs-fault)' }}>
-              {report ? `${report.verification.maxViolation} (${report.verification.residualArcsChecked.toLocaleString()} arcs)` : '—'}
-            </dd>
-            <dt>L1 · Exact Integer Objective (cost60)</dt>
-            <dd style={{ color: report?.verification.objectiveOk ? 'var(--hs-verified)' : 'var(--hs-fault)' }}>
-              {report ? (report.verification.objectiveOk ? `${activeCert?.objective60.toLocaleString()} PASS` : 'MISMATCH') : '—'}
-            </dd>
-            <dt>L2 · Network Re-derivation from cert.inputs</dt>
-            <dd style={{ color: report?.verification.networkOk ? 'var(--hs-verified)' : 'var(--hs-fault)' }}>
-              {report ? (report.verification.networkOk ? 'EXACT MATCH' : 'DIVERGED') : '—'}
-            </dd>
-            <dt>L3 · Execution Environment</dt>
-            <dd>
-              {elapsedMs !== null
-                ? `${ranInWorker ? 'Web Worker (pure src/core)' : 'Main thread (pure src/core)'} · ${elapsedMs} ms`
-                : 'Pending'}
-            </dd>
-          </dl>
-
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '4px' }}>
-            <span class="hs-mono" style={{ fontSize: '10px', color: 'var(--hs-text-2)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              sha256: {report?.verification.certSha256 ?? certSha256}
-            </span>
-            <CopyButton value={report?.verification.certSha256 ?? certSha256} label="Copy SHA" compact />
-          </div>
-        </div>
-
-        {/* 3. Local-Only Tamper Test (UI-D6 Beat 3 & `05` §6.4) */}
-        <div class="hs-section" style={{ borderColor: tamperNote ? 'var(--hs-fault)' : 'var(--hs-line)' }}>
-          <h3 class="hs-section-title">TAMPER TEST (LOCAL COPY ONLY — SERVER UNCHANGED)</h3>
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+        {/* 2. Local-Only Tamper Test directly below the seal (§5.4) */}
+        <div class="hs-drawer-section">
+          <h3 class="hs-section-title">Tamper test</h3>
+          <p class="hs-note hs-m-0">
+            Change a copy of the certificate and verify again. The seal breaks where the math fails. The server copy is
+            not changed.
+          </p>
+          <div class="hs-row-wrap">
             <button
               type="button"
               class="hs-btn hs-btn-danger"
@@ -272,7 +242,7 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
               onClick={() => onTamper('PERTURB_POTENTIAL')}
               data-testid="btn-tamper-potential"
             >
-              Perturb potential −1
+              Perturb a potential by −1
             </button>
             <button
               type="button"
@@ -290,54 +260,80 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
                 onClick={onResetTamper}
                 data-testid="btn-tamper-reset"
               >
-                Reset &amp; Re-knit Seal
+                Reset copy
               </button>
             )}
           </div>
           {tamperNote && (
-            <div style={{ fontSize: '11px', color: 'var(--hs-fault)' }} data-testid="tamper-status">
-              <strong>LOCAL TAMPER ACTIVE:</strong> {tamperNote}. Verifier detected{' '}
-              <code>maxViolation = {report?.verification.maxViolation ?? 0}</code> (
-              {report?.violatingArcs.length ?? 0} violating residual arc(s) across{' '}
-              {report?.violatingBuckets.length ?? 0} fractured Guilloche bucket(s)).
+            <div class="hs-label hs-text-fault" role="status" data-testid="tamper-status">
+              maxViolation {report?.verification.maxViolation ?? 0} on {report?.violatingArcs.length ?? 0} arcs. The
+              certificate no longer holds. ({tamperNote})
             </div>
           )}
         </div>
 
-        {/* 4. Log-Scale Reduced-Cost Histogram (`min rc`) */}
+        {/* 3. L1 / L2 / L3 Proof Summary */}
+        <div class="hs-drawer-section">
+          <h3 class="hs-section-title">Verification levels</h3>
+          <dl class="hs-explain-kv">
+            <dt>L1 · Primal feasibility and flow conservation</dt>
+            <dd class={report?.verification.conservationOk ? 'hs-text-ok' : 'hs-text-fault'}>
+              {report ? (report.verification.conservationOk ? 'Pass' : 'Fail') : '—'}
+            </dd>
+            <dt>L1 · Dual complementary slackness</dt>
+            <dd class={report?.verification.maxViolation === 0 ? 'hs-text-ok' : 'hs-text-fault'}>
+              {report
+                ? `maxViolation ${report.verification.maxViolation} (${report.verification.residualArcsChecked.toLocaleString()} arcs)`
+                : '—'}
+            </dd>
+            <dt>L1 · Exact integer objective (cost60)</dt>
+            <dd class={report?.verification.objectiveOk ? 'hs-text-ok' : 'hs-text-fault'}>
+              {report ? (report.verification.objectiveOk ? `${activeCert?.objective60.toLocaleString()} pass` : 'Mismatch') : '—'}
+            </dd>
+            <dt>L2 · Network re-derivation from inputs</dt>
+            <dd class={report?.verification.networkOk ? 'hs-text-ok' : 'hs-text-fault'}>
+              {report ? (report.verification.networkOk ? 'Exact match' : 'Diverged') : '—'}
+            </dd>
+            <dt>L3 · Execution environment</dt>
+            <dd>
+              {elapsedMs !== null
+                ? `${ranInWorker ? 'Web Worker (pure core)' : 'Main thread (pure core)'} · ${elapsedMs} ms`
+                : 'Pending'}
+            </dd>
+          </dl>
+
+          <div class="hs-row-between">
+            <span class="hs-id hs-ink-2 hs-break-all">sha256 {report?.verification.certSha256 ?? certSha256}</span>
+            <CopyButton value={report?.verification.certSha256 ?? certSha256} label="Copy SHA" compact />
+          </div>
+        </div>
+
+        {/* 4. Log-Scale Reduced-Cost Histogram (`min rc` with clean gap, P1-4) */}
         {report && (
-          <div class="hs-section">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 class="hs-section-title">REDUCED-COST HISTOGRAM (LOG SCALE)</h3>
-              <span
-                class="hs-mono"
-                style={{
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  color: report.minReducedCost < 0 ? 'var(--hs-fault)' : 'var(--hs-verified)',
-                }}
-              >
+          <div class="hs-drawer-section">
+            <div class="hs-row-between">
+              <h3 class="hs-section-title">Reduced-cost histogram</h3>
+              <span class={`hs-id ${report.minReducedCost < 0 ? 'hs-text-fault' : 'hs-text-ok'}`}>
                 min rc = {report.minReducedCost}
               </span>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <div class="hs-col-tight">
               {report.histogram.map((bin) => {
-                const pct = bin.count > 0 ? Math.max(4, Math.round((Math.log10(bin.count + 1) / Math.log10(maxHistCount + 1)) * 100)) : 0;
+                const pct =
+                  bin.count > 0
+                    ? Math.max(4, Math.round((Math.log10(bin.count + 1) / Math.log10(maxHistCount + 1)) * 100))
+                    : 0;
                 return (
                   <div key={bin.label} class="hs-hist-row">
-                    <span style={{ color: bin.isViolation ? 'var(--hs-fault)' : 'var(--hs-text-2)' }}>
-                      {bin.label}
-                    </span>
+                    <span class={bin.isViolation ? 'hs-text-fault' : 'hs-ink-2'}>{bin.label}</span>
                     <div class="hs-hist-track">
                       <div
                         class="hs-hist-fill"
                         data-viol={bin.isViolation ? 'true' : 'false'}
-                        style={{ width: `${pct}%` }}
+                        ref={(el) => setCssVars(el, { '--hs-hist-pct': `${pct}%` })}
                       />
                     </div>
-                    <span style={{ textAlign: 'end', color: 'var(--hs-text-2)' }}>
-                      {bin.count.toLocaleString()}
-                    </span>
+                    <span class="hs-num hs-ink-2">{bin.count.toLocaleString()}</span>
                   </div>
                 );
               })}
@@ -345,19 +341,16 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
           </div>
         )}
 
-        {/* 5. Virtualized Potentials Table (`node id`, `u`) */}
+        {/* 5. Virtualized Dual Potentials Table */}
         {activeCert && (
-          <div class="hs-section">
-            <h3 class="hs-section-title">DUAL POTENTIALS ({totalNodes.toLocaleString()} NODES — VIRTUALIZED)</h3>
+          <div class="hs-drawer-section">
+            <h3 class="hs-section-title">Dual potentials ({totalNodes.toLocaleString()} nodes)</h3>
             <div
               class="hs-virt-potentials"
               onScroll={(e) => setScrollTop((e.currentTarget as HTMLDivElement).scrollTop)}
             >
-              <div style={{ height: `${totalNodes * ROW_HEIGHT}px`, position: 'relative' }}>
-                <table
-                  class="hs-table"
-                  style={{ position: 'absolute', top: `${startRow * ROW_HEIGHT}px`, left: 0, right: 0 }}
-                >
+              <div ref={virtSpacerRef} class="hs-virt-spacer">
+                <table ref={virtSliceRef} class="hs-table hs-table-dense hs-virt-slice">
                   <thead>
                     <tr>
                       <th scope="col">Idx</th>
@@ -371,9 +364,9 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
                     {activeCert.nodes.slice(startRow, endRow).map((nodeName, offset) => {
                       const idx = startRow + offset;
                       return (
-                        <tr key={idx} style={{ height: `${ROW_HEIGHT}px` }}>
-                          <td class="hs-mono">{idx}</td>
-                          <td class="hs-mono">{nodeName}</td>
+                        <tr key={idx}>
+                          <td class="hs-id">{idx}</td>
+                          <td class="hs-id">{nodeName}</td>
                           <td class="hs-num">{activeCert.potentials[idx]?.toLocaleString() ?? 0}</td>
                         </tr>
                       );
@@ -386,21 +379,21 @@ export function CertificateDrawer({ waveId, certSha256, initialCert = null, onCl
         )}
 
         {/* 6. Exact Dual Optimality Theorem (`03` §4.4.5) */}
-        <div class="hs-section">
-          <h3 class="hs-section-title">OPTIMALITY THEOREM (SSOT §4.4.5)</h3>
-          <p style={{ margin: 0, fontSize: '11px', color: 'var(--hs-text-2)' }}>
+        <div class="hs-drawer-section">
+          <h3 class="hs-section-title">Dual optimality theorem</h3>
+          <p class="hs-note hs-m-0">
             By Linear Programming Strong Duality for Minimum-Cost Network Flow, a feasible integer flow{' '}
-            <code class="hs-mono">f</code> with node potentials <code class="hs-mono">u</code> is globally optimal if
-            and only if every residual arc <code class="hs-mono">(a, b)</code> satisfies{' '}
-            <code class="hs-mono">c(a,b) + u[a] − u[b] ≥ 0</code> (exact integer arithmetic in{' '}
-            <code class="hs-mono">cost60 = 1/60 cent</code> units, zero floating-point rounding).
+            <code class="hs-id">f</code> with node potentials <code class="hs-id">u</code> is globally optimal if and
+            only if every residual arc <code class="hs-id">(a, b)</code> satisfies{' '}
+            <code class="hs-id">c(a,b) + u[a] − u[b] ≥ 0</code> (exact integer arithmetic in{' '}
+            <code class="hs-id">cost60 = 1/60 cent</code> units, zero floating-point rounding).
           </p>
         </div>
       </div>
 
       <JsonExportDialog
         open={exportOpen}
-        title="Dual Optimality Certificate JSON"
+        title="Dual optimality certificate JSON"
         filename={`hotswap-cert-${waveId.slice(0, 12)}-${certSha256.slice(0, 8)}.json`}
         jsonText={activeCert ? JSON.stringify(activeCert, null, 2) : ''}
         onClose={() => setExportOpen(false)}

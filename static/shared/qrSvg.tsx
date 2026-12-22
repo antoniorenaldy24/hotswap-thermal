@@ -50,7 +50,7 @@ export function QrSvg({ value, size = 112, label }: QrSvgProps) {
     >
       <title>{label ?? value}</title>
       <rect x="0" y="0" width={qr.moduleCount} height={qr.moduleCount} fill="#FFFFFF" />
-      <path d={qr.pathData} fill="#0B0F14" />
+      <path d={qr.pathData} fill="#0E0F10" />
     </svg>
   );
 }

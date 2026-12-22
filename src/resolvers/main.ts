@@ -1759,20 +1759,40 @@ export function createMainResolverHandlers(deps?: MainResolverRuntimeDeps) {
       const stageA = await rt.authz.requireStageA('EDIT_ISSUES');
       const parsed = z
         .object({
-          netboxSnapshotId: UlidSchema,
+          netboxSnapshotId: UlidSchema.optional(),
           telemetrySnapshotId: UlidSchema.nullable().optional(),
         })
-        .safeParse(payload);
+        .safeParse(payload ?? {});
       if (!parsed.success) {
         throw new HotswapError('E_VALIDATION', 'Invalid startDriftRun input', { issues: parsed.error.issues });
+      }
+      let netboxSnapshotId = parsed.data.netboxSnapshotId;
+      let telemetrySnapshotId = parsed.data.telemetrySnapshotId;
+      if (!netboxSnapshotId) {
+        const nbRows = await rt.db.query<{ snapshot_id: string }>(
+          "SELECT snapshot_id FROM snapshot WHERE kind = 'NETBOX' AND status = 'READY' ORDER BY created_at DESC LIMIT 1",
+        );
+        if (!nbRows[0]?.snapshot_id) {
+          throw new HotswapError(
+            'E_NOT_FOUND',
+            'No ready NetBox snapshot found. Seed the demo hall or upload a NetBox snapshot before running a drift check.',
+          );
+        }
+        netboxSnapshotId = String(nbRows[0].snapshot_id);
+      }
+      if (telemetrySnapshotId === undefined) {
+        const telRows = await rt.db.query<{ snapshot_id: string }>(
+          "SELECT snapshot_id FROM snapshot WHERE kind = 'TELEMETRY' AND status = 'READY' ORDER BY created_at DESC LIMIT 1",
+        );
+        telemetrySnapshotId = telRows[0]?.snapshot_id ? String(telRows[0].snapshot_id) : null;
       }
       const nowDb = await rt.db.nowDbMs();
       const jobId = generateUlid({ nowMs: () => nowDb }, rt.prng);
       const runId = generateUlid({ nowMs: () => nowDb }, rt.prng);
       const paramsObj = {
         runId,
-        netboxSnapshotId: parsed.data.netboxSnapshotId,
-        telemetrySnapshotId: parsed.data.telemetrySnapshotId ?? null,
+        netboxSnapshotId,
+        telemetrySnapshotId: telemetrySnapshotId ?? null,
         actorAaid: stageA.accountId,
       };
       const enq = await enqueueJobRow(rt.db, {

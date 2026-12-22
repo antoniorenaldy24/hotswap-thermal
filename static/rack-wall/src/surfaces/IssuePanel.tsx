@@ -1,16 +1,18 @@
 /**
- * Jira Issue Panel (`jira:issuePanel` — `wave-custody-panel`, `05` §6.2, `UI-D7`, `UI-D8`, `T-UX-25..27`).
+ * Jira Issue Panel (`jira:issuePanel` — `wave-custody-panel`, `05` v2.2 §6.2, `UI-V2-11`, `UI-D7`, `UI-D8`, `T-UX-25..27`).
  *
- * Strictly code-split into `issue-panel-*.js` (`<= 60 KiB` gzipped), ZERO `vh` units,
- * light-safe theme via `view.theme.enable()`:
- * - On Wave issues: Wave summary, compact Guilloche Certificate Badge, assignment scan states,
- *   and Custody Mini-Timeline distinguishing hashed `PORTAL` vs `NOC_SIMULATED` channel badges.
- * - On RMA issues: RMA Lineage Concentric Rings SVG (`LineageRingsSvg`), clickable segment evidence,
- *   RMA cases table, and Lemon Escalation Pack sha256 + JSON export viewer.
+ * Carbon Sheet Light upgrades:
+ * - Ground `#FFFFFF` matching Jira issue view; zero outer boxes, spacing + 1px rules only.
+ * - Strictly code-split (`<= 60 KiB` gzipped), ZERO `vh` units, ZERO JSX `style={{}}` props.
+ * - Wave view: 56 px `GuillocheSeal size="compact"`, `Swap wave {issueKey}`, visible progress track,
+ *   certified `Optimal ✓ Dual certificate verified` line, `nowrap` slot with cage on second line,
+ *   clear `Showing {min} of {total} legs`, and quiet NetBox bridge status.
+ * - RMA view: unboxed `LineageRingsSvg`, segment evidence, escalation pack, RMA table.
  */
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { IssuePanelResponse } from '../../../shared/apiTypes';
 import { invokeResolver } from '../../../shared/bridge';
+import { useCssVars } from '../../../shared/domStyle';
 import { CopyButton, JsonExportDialog } from '../../../shared/FallbackModals';
 import { GuillocheSeal } from '../../../shared/GuillocheSeal';
 import {
@@ -29,6 +31,25 @@ function extractIssueKey(extension: Record<string, unknown>): string | null {
   return typeof issue?.key === 'string' && issue.key.length > 0 ? issue.key : null;
 }
 
+function formatStatusLabel(status: string): string {
+  switch (status) {
+    case 'ACTIVE':
+      return 'Active';
+    case 'PLANNED':
+      return 'Planned';
+    case 'COMMITTING':
+      return 'Committing';
+    case 'VERIFIED':
+      return 'Verified';
+    case 'CLOSED':
+      return 'Closed';
+    case 'CANCELLED':
+      return 'Cancelled';
+    default:
+      return status;
+  }
+}
+
 export default function IssuePanel({ extension }: IssuePanelProps) {
   const issueKey = extractIssueKey(extension);
   const [data, setData] = useState<IssuePanelResponse | null>(null);
@@ -36,6 +57,7 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
   const [selectedSeg, setSelectedSeg] = useState<LineageRingSegment | null>(null);
   const [packExport, setPackExport] = useState<{ title: string; filename: string; jsonText: string } | null>(null);
   const [loadingPack, setLoadingPack] = useState(false);
+  const progressFillRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!issueKey) return;
@@ -52,6 +74,19 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
     };
   }, [issueKey]);
 
+  const wave = data?.kind === 'WAVE' ? (data.wave ?? {}) : null;
+  const assignments = data?.kind === 'WAVE' ? (data.assignments ?? []) : [];
+  const latestBySlot = new Map<string, Record<string, unknown>>();
+  for (const a of assignments) {
+    latestBySlot.set(String(a.slot_path ?? ''), a);
+  }
+  const latestAssignments = [...latestBySlot.values()];
+  const verifiedCount = latestAssignments.filter((a) => String(a.scan_state) === 'VERIFIED').length;
+  const totalCount = latestAssignments.length;
+  const progressPct = totalCount > 0 ? Math.round((verifiedCount / totalCount) * 1000) / 10 : 0;
+
+  useCssVars(progressFillRef, { '--hs-pct': `${progressPct}%` });
+
   const onViewEscalationPack = async (lineageId: string) => {
     setLoadingPack(true);
     try {
@@ -61,7 +96,7 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
         lineageId: string;
       }>('getEscalationPack', { lineageId });
       setPackExport({
-        title: `Lemon Escalation Pack — ${res.lineageId} (sha256 ${res.sha256.slice(0, 12)}…)`,
+        title: `Lemon escalation pack — ${res.lineageId} (sha256 ${res.sha256.slice(0, 12)}…)`,
         filename: `escalation-${res.lineageId}.json`,
         jsonText: res.bundleJson,
       });
@@ -75,7 +110,7 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
   if (!issueKey) {
     return (
       <div class="hs-panel-surface">
-        <span class="hs-meta">HOTSWAP-THERMAL · No Jira issue context detected.</span>
+        <span class="hs-meta">No Jira issue context detected.</span>
       </div>
     );
   }
@@ -83,9 +118,7 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
   if (error) {
     return (
       <div class="hs-panel-surface" role="alert">
-        <span class="hs-meta" style={{ color: 'var(--hs-fault)' }}>
-          {error}
-        </span>
+        <span class="hs-meta hs-text-fault">{error}</span>
       </div>
     );
   }
@@ -93,7 +126,7 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
   if (!data) {
     return (
       <div class="hs-panel-surface">
-        <span class="hs-meta">Loading GPU swap wave &amp; custody state for {issueKey}…</span>
+        <span class="hs-meta">Loading GPU swap wave and custody state for {issueKey}…</span>
       </div>
     );
   }
@@ -117,22 +150,22 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
     const lemonLevel = lineage ? Number(lineage.lemon_level ?? 0) : 0;
 
     return (
-      <section class="hs-panel-surface" aria-label="GPU RMA Lineage" data-testid="issue-panel-rma">
-        <div class="hs-banner">
-          <div>
-            <div class="hs-meta">HOTSWAP RMA LINEAGE · {issueKey}</div>
-            <div class="hs-mono" style={{ fontSize: '13px', fontWeight: 600 }}>
-              {lineageId || 'Lineage'} · {cases.length} RMA Case(s)
-              {lemonLevel >= 2 ? ` · LEMON ×${lemonLevel}` : ''}
-            </div>
+      <section class="hs-panel-surface" aria-label="GPU RMA lineage" data-testid="issue-panel-rma">
+        <div class="hs-row-between hs-rule-bottom">
+          <div class="hs-col-tight">
+            <h2 class="hs-section-title">RMA lineage · {issueKey}</h2>
+            <span class="hs-meta">
+              {lineageId || 'Lineage'} · {cases.length} RMA case{cases.length === 1 ? '' : 's'}
+              {lemonLevel >= 2 ? ` · Lemon ×${lemonLevel}` : ''}
+            </span>
           </div>
-          <span class={`hs-chip ${lemonLevel >= 2 ? 'hs-chip-fault' : 'hs-chip-opt'}`}>
-            {lemonLevel >= 2 ? `LEMON ×${lemonLevel}` : 'CUSTODY TRACKED'}
+          <span class={`hs-chip ${lemonLevel >= 2 ? 'hs-chip-fault' : ''}`}>
+            {lemonLevel >= 2 ? `Lemon ×${lemonLevel}` : 'Custody tracked'}
           </span>
         </div>
 
         {lineageId && units.length > 0 && (
-          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <div class="hs-row-start hs-row-wrap">
             <LineageRingsSvg
               lineageId={lineageId}
               lemonLevel={lemonLevel}
@@ -140,39 +173,35 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
               rmaCases={cases}
               selectedSegmentId={selectedSeg?.id ?? null}
               onSelectSegment={(seg) => setSelectedSeg(seg)}
-              size={190}
+              size={184}
             />
-            <div style={{ flex: 1, minInlineSize: '180px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div class="hs-col hs-flex-1">
               {selectedSeg && (
-                <div class="hs-portal-section" data-testid="issue-panel-seg-evidence">
-                  <div class="hs-meta">
-                    GEN {selectedSeg.generation} · {selectedSeg.phase}
-                  </div>
-                  <div class="hs-mono" style={{ fontSize: '11px' }}>
-                    {selectedSeg.evidence}
-                  </div>
+                <div class="hs-col-tight hs-rule-bottom" data-testid="issue-panel-seg-evidence">
+                  <span class="hs-label">
+                    Gen {selectedSeg.generation} · {selectedSeg.phase}
+                  </span>
+                  <span class="hs-id">{selectedSeg.evidence}</span>
                 </div>
               )}
 
               {(pack || lemonLevel >= 2) && (
-                <div class="hs-portal-section" data-testid="issue-panel-escalation-pack">
-                  <div class="hs-meta">ESCALATION PACK</div>
+                <div class="hs-col-tight" data-testid="issue-panel-escalation-pack">
+                  <span class="hs-label">Escalation pack</span>
                   {pack ? (
-                    <div class="hs-mono" style={{ fontSize: '10px', wordBreak: 'break-all' }}>
-                      sha256: {String(pack.sha256 ?? '')}
-                    </div>
+                    <span class="hs-id hs-break-all">sha256 {String(pack.sha256 ?? '')}</span>
                   ) : (
-                    <div class="hs-meta">Lemon ×{lemonLevel} threshold reached — ready to generate pack.</div>
+                    <span class="hs-note">Lemon ×{lemonLevel} threshold reached — ready to generate pack.</span>
                   )}
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <div class="hs-row-wrap hs-mt-1">
                     {pack && <CopyButton value={String(pack.sha256 ?? '')} label="Copy SHA" compact />}
                     <button
                       type="button"
-                      class="hs-btn hs-btn-primary"
+                      class="hs-btn hs-btn-compact hs-btn-primary"
                       disabled={loadingPack}
                       onClick={() => void onViewEscalationPack(lineageId)}
                     >
-                      {loadingPack ? 'Loading…' : pack ? 'View Escalation Pack' : 'Generate Escalation Pack'}
+                      {loadingPack ? 'Loading…' : pack ? 'View escalation pack' : 'Generate escalation pack'}
                     </button>
                   </div>
                 </div>
@@ -181,26 +210,28 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
           </div>
         )}
 
-        <table class="hs-table">
-          <thead>
-            <tr>
-              <th scope="col">Serial</th>
-              <th scope="col">Lineage</th>
-              <th scope="col">State</th>
-              <th scope="col">OEM Ref</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(data.rmaCases ?? []).map((c, i) => (
-              <tr key={i}>
-                <td class="hs-mono">{String(c.serial ?? '')}</td>
-                <td class="hs-mono">{String(c.lineage_id ?? '')}</td>
-                <td class="hs-mono">{String(c.state ?? '')}</td>
-                <td class="hs-mono">{String(c.oem_rma_ref ?? '—')}</td>
+        <div class="hs-scroll-x">
+          <table class="hs-table hs-table-dense">
+            <thead>
+              <tr>
+                <th scope="col">Serial</th>
+                <th scope="col">Lineage</th>
+                <th scope="col">State</th>
+                <th scope="col">OEM ref</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(data.rmaCases ?? []).map((c, i) => (
+                <tr key={i}>
+                  <td class="hs-id hs-nowrap">{String(c.serial ?? '')}</td>
+                  <td class="hs-id hs-nowrap">{String(c.lineage_id ?? '')}</td>
+                  <td class="hs-id hs-nowrap">{String(c.state ?? '')}</td>
+                  <td class="hs-id">{String(c.oem_rma_ref ?? '—')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
 
         {packExport && (
           <JsonExportDialog
@@ -215,138 +246,160 @@ export default function IssuePanel({ extension }: IssuePanelProps) {
     );
   }
 
-  const wave = data.wave ?? {};
-  const assignments = data.assignments ?? [];
-  const latestBySlot = new Map<string, Record<string, unknown>>();
-  for (const a of assignments) {
-    latestBySlot.set(String(a.slot_path ?? ''), a);
-  }
-  const latestAssignments = [...latestBySlot.values()];
   const legs = data.custodyLegs ?? [];
   const bridge = data.bridgeState;
-  const sha = String(wave.cert_sha256 ?? '0'.repeat(64));
-  const verifiedCount = latestAssignments.filter((a) => String(a.scan_state) === 'VERIFIED').length;
+  const sha = String(wave?.cert_sha256 ?? '0'.repeat(64));
+  const certVerified = Number(wave?.cert_verified) === 1;
+  const maxViol = Number(wave?.max_violation ?? 0);
+  const shownLegs = legs.slice(0, 12);
 
   return (
-    <section class="hs-panel-surface" aria-label="GPU Swap Wave and Custody" data-testid="issue-panel-wave">
-      <div class="hs-banner">
-        <div>
-          <div class="hs-meta">
-            SWAP WAVE {String(wave.wave_id ?? '').slice(0, 12)} · {issueKey}
-          </div>
-          <div class="hs-mono" style={{ fontSize: '13px', fontWeight: 600 }}>
-            {String(wave.status ?? 'ACTIVE')} · {verifiedCount}/{latestAssignments.length} VERIFIED
-          </div>
-          <div class="hs-meta">
-            DUAL CERT: {Number(wave.cert_verified) === 1 ? 'VERIFIED (0 VIOLATIONS)' : 'PENDING'}
+    <section class="hs-panel-surface" aria-label="GPU swap wave and custody" data-testid="issue-panel-wave">
+      <div class="hs-row-between hs-row-start hs-rule-bottom">
+        <div class="hs-col-tight hs-flex-1">
+          <h2 class="hs-section-title">Swap wave {issueKey}</h2>
+          <span class="hs-meta">
+            {formatStatusLabel(String(wave?.status ?? 'ACTIVE'))}. {verifiedCount} of {totalCount} swaps verified.
+          </span>
+          <span class={`hs-note ${certVerified ? 'hs-cert-accent' : ''}`}>
+            {certVerified
+              ? `Optimal ✓ Dual certificate verified, ${maxViol} violations · sha8 ${sha.slice(0, 8)}`
+              : `Certificate pending · sha8 ${sha.slice(0, 8)}`}
+          </span>
+          <div
+            class="hs-progress-track hs-mt-1"
+            role="progressbar"
+            aria-label="Wave verification progress"
+            aria-valuemin={0}
+            aria-valuemax={Math.max(1, totalCount)}
+            aria-valuenow={verifiedCount}
+          >
+            <div ref={progressFillRef} class="hs-progress-fill" data-pct={progressPct} />
           </div>
         </div>
-        <GuillocheSeal
-          certSha256={sha}
-          status={Number(wave.cert_verified) === 1 ? 'VERIFIED' : 'IDLE'}
-          size="compact"
-        />
+        <GuillocheSeal certSha256={sha} status={certVerified ? 'VERIFIED' : 'IDLE'} size="compact" />
+      </div>
+
+      <div class="hs-scroll-x">
+        <table class="hs-table hs-table-dense">
+          <thead>
+            <tr>
+              <th scope="col">Slot</th>
+              <th scope="col">Assigned spare</th>
+              <th scope="col">State</th>
+            </tr>
+          </thead>
+          <tbody>
+            {assignments.map((a, i) => {
+              const st = String(a.scan_state ?? '');
+              return (
+                <tr key={i}>
+                  <td class="hs-nowrap">
+                    <span class="hs-id">{String(a.slot_path ?? '')}</span>
+                    <span class="hs-table-sub">Cage {String(a.source_cage_id ?? 'OEM')}</span>
+                  </td>
+                  <td class="hs-id hs-nowrap">{String(a.assigned_serial ?? 'Expedite')}</td>
+                  <td class="hs-nowrap">
+                    <span
+                      class={`hs-chip ${
+                        st === 'VERIFIED'
+                          ? 'hs-chip-ok'
+                          : st === 'FAILED_DOA' || st === 'EXCEPTION'
+                            ? 'hs-chip-fault'
+                            : st === 'INSTALLED_SCANNED'
+                              ? 'hs-chip-warn'
+                              : ''
+                      }`}
+                    >
+                      {st}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="hs-col-tight hs-rule-top">
+        <div class="hs-row-between">
+          <h3 class="hs-label hs-ink-1 hs-m-0">Custody</h3>
+          <span class="hs-note">
+            Showing {shownLegs.length} of {legs.length} legs
+          </span>
+        </div>
+        {legs.length === 0 ? (
+          <span class="hs-note">No custody blocks recorded yet.</span>
+        ) : (
+          <div class="hs-scroll-x">
+            <table class="hs-table hs-table-dense">
+              <thead>
+                <tr>
+                  <th scope="col">Cage · seq</th>
+                  <th scope="col">Event</th>
+                  <th scope="col">Serial · Δ</th>
+                  <th scope="col">Channel</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shownLegs.map((leg, idx) => {
+                  const ch = String(leg.channel ?? 'UI');
+                  const delta = Number(leg.delta ?? 0);
+                  return (
+                    <tr key={idx}>
+                      <td class="hs-id hs-nowrap">
+                        {String(leg.cage_id ?? '')} #{String(leg.seq ?? '')}
+                      </td>
+                      <td class="hs-id hs-nowrap">{String(leg.event_type ?? '')}</td>
+                      <td class="hs-id hs-nowrap">
+                        {String(leg.serial ?? '')} ({delta >= 0 ? `+${delta}` : delta})
+                      </td>
+                      <td class="hs-nowrap">
+                        <span
+                          class={`hs-chip ${
+                            ch === 'NOC_SIMULATED' ? 'hs-chip-warn' : ch === 'PORTAL' ? 'hs-chip-ok' : ''
+                          }`}
+                        >
+                          {ch}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {bridge && (
-        <div
-          class="hs-portal-section"
-          style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}
-          data-testid="issue-panel-bridge-state"
-        >
-          <span class="hs-meta">NETBOX BRIDGE STATE</span>
-          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <span
-              class={`hs-chip ${
-                bridge.ackState === 'ACKED'
-                  ? 'hs-chip-ok'
-                  : bridge.ackState === 'REJECTED'
-                    ? 'hs-chip-fault'
-                    : bridge.ackState === 'PENDING'
-                      ? 'hs-chip-warn'
-                      : ''
-              }`}
-            >
-              {bridge.ackState}
-            </span>
-            <span class="hs-mono" style={{ fontSize: '11px', color: 'var(--hs-text-2)' }}>
-              pending={bridge.pendingCount + bridge.publishedCount} · acked={bridge.ackedCount} · rejected=
-              {bridge.rejectedCount}
-            </span>
-          </div>
+        <div class="hs-row-between hs-row-wrap hs-rule-top" data-testid="issue-panel-bridge-state">
+          <span class="hs-label hs-ink-1">NetBox bridge</span>
+          {bridge.totalCount === 0 ? (
+            <span class="hs-note">Nothing pending.</span>
+          ) : (
+            <div class="hs-row-wrap">
+              <span
+                class={`hs-chip ${
+                  bridge.ackState === 'ACKED'
+                    ? 'hs-chip-ok'
+                    : bridge.ackState === 'REJECTED'
+                      ? 'hs-chip-fault'
+                      : bridge.ackState === 'PENDING'
+                        ? 'hs-chip-warn'
+                        : ''
+                }`}
+              >
+                {bridge.ackState}
+              </span>
+              <span class="hs-note hs-mono">
+                {bridge.pendingCount + bridge.publishedCount} pending · {bridge.ackedCount} acked ·{' '}
+                {bridge.rejectedCount} rejected
+              </span>
+            </div>
+          )}
         </div>
       )}
-
-      <table class="hs-table">
-        <thead>
-          <tr>
-            <th scope="col">Slot</th>
-            <th scope="col">Cage</th>
-            <th scope="col">Assigned Spare</th>
-            <th scope="col">Scan State</th>
-          </tr>
-        </thead>
-        <tbody>
-          {assignments.map((a, i) => (
-            <tr key={i}>
-              <td class="hs-mono">{String(a.slot_path ?? '')}</td>
-              <td class="hs-mono">{String(a.source_cage_id ?? 'OEM')}</td>
-              <td class="hs-mono">{String(a.assigned_serial ?? 'EXPEDITE')}</td>
-              <td>
-                <span class={`hs-chip ${String(a.scan_state) === 'VERIFIED' ? 'hs-chip-ok' : ''}`}>
-                  {String(a.scan_state ?? '')}
-                </span>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      <div class="hs-section">
-        <div class="hs-meta" style={{ marginBottom: '6px' }}>
-          CUSTODY MINI-TIMELINE ({legs.length} LEGS)
-        </div>
-        {legs.length === 0 ? (
-          <div class="hs-meta">No custody blocks recorded yet.</div>
-        ) : (
-          <table class="hs-table">
-            <thead>
-              <tr>
-                <th scope="col">Cage · Seq</th>
-                <th scope="col">Event</th>
-                <th scope="col">Serial · Δ</th>
-                <th scope="col">Channel</th>
-              </tr>
-            </thead>
-            <tbody>
-              {legs.slice(0, 12).map((leg, idx) => {
-                const ch = String(leg.channel ?? 'UI');
-                const delta = Number(leg.delta ?? 0);
-                return (
-                  <tr key={idx}>
-                    <td class="hs-mono">
-                      {String(leg.cage_id ?? '')} #{String(leg.seq ?? '')}
-                    </td>
-                    <td class="hs-mono">{String(leg.event_type ?? '')}</td>
-                    <td class="hs-mono">
-                      {String(leg.serial ?? '')} ({delta >= 0 ? `+${delta}` : delta})
-                    </td>
-                    <td>
-                      <span
-                        class={`hs-chip ${
-                          ch === 'NOC_SIMULATED' ? 'hs-chip-warn' : ch === 'PORTAL' ? 'hs-chip-ok' : ''
-                        }`}
-                      >
-                        {ch}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
     </section>
   );
 }

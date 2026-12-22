@@ -1,20 +1,23 @@
 /**
- * Complete 6-Step Admin Setup Wizard (`jira:adminPage` — `hotswap-admin`, `05` §6.10 & §6.12, `T-UX-37..42`).
+ * Admin Setup Surface (`jira:adminPage` — `hotswap-admin`, `05` v2.2 §6.10, §6.12, `UI-V2-04`, `T-UX-37..42`).
  *
- * Code-split into `admin-page-*.js`:
- * - Step 1: Ops project key, JSM service desk & wave request type, runtime policy parameters (`saveSetup`)
- * - Step 2: Cage ↔ project map, `tech_cap_swaps` per cage (M8-P4), remote-hands AAIDs, Bridge Issue Create/Bind (`createBridgeIssue`,
- *           `bindBridgeIssue`), and mandatory validation requiring every cage to have `bridge_issue_key` OR explicit
- *           `"DRIFT deltas via MCP/CLI only"` confirmation (`T-UX-41..42`)
- * - Step 3: Cryptographic keys — HMAC dual-key rotation (`secretOnce` shown ONCE), Ed25519 Custody & Bridge key rotation
- * - Step 4: Live Webtrigger URLs (`telemetry-ingest-wt`, `netbox-ack-wt`), `netbox-sync-agent` runner config snippet & MCP client setup
- * - Step 5: Workflow validator (`verified-swap-gate`, zero `manage:jira-configuration` scope) — (a) Passive heartbeat +
- *           (b) "Verify validator live" (`probeValidatorLive` -> `ATTACHED` / `NOT_ATTACHED` + cleanup report)
- * - Step 6: Capability probe, "Seed demo hall (2,048 GPUs)" with live progress bar (`getJob`), "Cleanup demo" report,
- *           Integrity Findings / Detective / Epoch Seal / Spike-0 controls, and required "Complementing Jira Assets" About section.
+ * Carbon Sheet v2.2 Upgrades:
+ * - Quick Start hero (`Set up the demo hall`) orchestrates existing resolvers sequentially in <= 3 clicks:
+ *   Ops project -> Signing keys (HMAC shown once + Ed25519 custody/bridge) -> Capability check -> Demo hall seed.
+ * - Live `aria-live="polite"` checklist, per-step `Retry {step}` on error, completion banner with `Open rack wall`
+ *   (via `@forge/bridge` `router.navigate` with honest fallback text) and numbered `Try these first` guide.
+ * - Full 6-Step Advanced Setup inside a clean disclosure (preserving all 6 steps & `data-testid`s),
+ *   Integrity Sweep disclosure, and required `"Complementing Jira Assets"` About section.
+ * - Zero JSX `style={{}}` props, zero uppercase, zero cyan, zero `vh` units!
  */
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { createClientRequestId, invokeResolver, openHostPath } from '../../../shared/bridge';
+import {
+  createClientRequestId,
+  invokeResolver,
+  navigateToForgeModule,
+  openHostPath,
+} from '../../../shared/bridge';
+import { setCssVars } from '../../../shared/domStyle';
 import { CopyButton } from '../../../shared/FallbackModals';
 
 interface AdminCageRow {
@@ -106,13 +109,16 @@ interface JobProgress {
   last_error?: string | null;
 }
 
+type QuickStepId = 'project' | 'keys' | 'capabilities' | 'seed';
+type QuickStepStatus = 'pending' | 'running' | 'done' | 'error';
+
 const STEPS: ReadonlyArray<{ num: 1 | 2 | 3 | 4 | 5 | 6; title: string }> = [
-  { num: 1, title: '1. Ops & JSM' },
-  { num: 2, title: '2. Cages & Bridge' },
-  { num: 3, title: '3. Signing Keys' },
-  { num: 4, title: '4. Webtriggers & CLI' },
-  { num: 5, title: '5. Validator Gate' },
-  { num: 6, title: '6. Seed & Health' },
+  { num: 1, title: '1. Ops project and request type' },
+  { num: 2, title: '2. Cages and NetBox bridge' },
+  { num: 3, title: '3. Signing keys' },
+  { num: 4, title: '4. Webtriggers and CLI' },
+  { num: 5, title: '5. Workflow validator' },
+  { num: 6, title: '6. Capabilities, demo data and cleanup' },
 ];
 
 function parseAaidsToCsv(raw: string): string {
@@ -132,10 +138,22 @@ function formatMinutesAgo(tsMs: number): string {
 
 export default function AdminPage() {
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [setup, setSetup] = useState<AdminSetupPayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [openWallFallback, setOpenWallFallback] = useState<string | null>(null);
+
+  // Quick start state (`UI-V2-04`)
+  const [quickSteps, setQuickSteps] = useState<Record<QuickStepId, { status: QuickStepStatus; note?: string }>>({
+    project: { status: 'pending' },
+    keys: { status: 'pending' },
+    capabilities: { status: 'pending' },
+    seed: { status: 'pending' },
+  });
+  const [quickRunning, setQuickRunning] = useState(false);
+  const [quickDone, setQuickDone] = useState(false);
 
   // Step 1 state
   const [opsKey, setOpsKey] = useState('ITO');
@@ -151,7 +169,7 @@ export default function AdminPage() {
   const [bindInputs, setBindInputs] = useState<Record<string, string>>({});
   const [driftMcpOnlyConfirmed, setDriftMcpOnlyConfirmed] = useState(false);
 
-  // Step 3 state (HMAC secret displayed ONCE in memory only)
+  // Step 3 state
   const [hmacSecretOnce, setHmacSecretOnce] = useState<{
     keyId: string;
     secretOnce: string;
@@ -195,6 +213,20 @@ export default function AdminPage() {
           bridgeIssueKey: c.bridge_issue_key,
         })),
       );
+      setQuickSteps((prev) => ({
+        project: res.config?.opsProjectKey
+          ? { status: 'done', note: `${res.config.opsProjectKey}${res.config.waveRequestTypeId ? `, request type ${res.config.waveRequestTypeId}` : ''}` }
+          : prev.project,
+        keys:
+          (res.publicKeys?.custody.length ?? 0) > 0 && (res.publicKeys?.bridge.length ?? 0) > 0
+            ? { status: 'done', note: 'Custody and bridge keys active' }
+            : prev.keys,
+        capabilities: prev.capabilities,
+        seed: (res.cages ?? []).length >= 4 ? { status: 'done', note: '2,048 GPUs seeded' } : prev.seed,
+      }));
+      if ((res.cages ?? []).length >= 4 && res.config?.opsProjectKey) {
+        setQuickDone(true);
+      }
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -209,11 +241,12 @@ export default function AdminPage() {
   }, [loadSetup]);
 
   const goToStep = (next: 1 | 2 | 3 | 4 | 5 | 6) => {
+    setAdvancedOpen(true);
     setStep(next);
     window.setTimeout(() => stepHeadingRef.current?.focus(), 0);
   };
 
-  const startJobPolling = (jobId: string) => {
+  const startJobPolling = (jobId: string, onComplete?: (job: JobProgress) => void) => {
     if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current);
     const poll = async () => {
       try {
@@ -224,19 +257,114 @@ export default function AdminPage() {
             window.clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
-          if (res.job.status === 'DONE' && res.job.job_type === 'SEED_DEMO') {
-            setStatusMsg(`Demo Seed completed (100% · job ${res.job.job_id.slice(0, 10)}).`);
+          if (res.job.status === 'DONE' && (!res.job.job_type || res.job.job_type === 'SEED_DEMO')) {
+            // Never keep stale "queued" banner once DONE (`UI-V2-04`)
+            const shortId = String(res.job.job_id ?? jobId).slice(0, 10);
+            setStatusMsg(`Demo hall ready (100% · job ${shortId}).`);
+            setQuickSteps((p) => ({ ...p, seed: { status: 'done', note: '2,048 GPUs ready' } }));
+            setQuickDone(true);
+            setQuickRunning(false);
           } else if (res.job.status === 'FAILED' && res.job.last_error) {
             setErrorMsg(`${res.job.job_type} failed: ${res.job.last_error}`);
+            setQuickSteps((p) => ({ ...p, seed: { status: 'error', note: res.job.last_error ?? 'Seed failed' } }));
+            setQuickRunning(false);
           }
+          onComplete?.(res.job);
           await loadSetup();
         }
       } catch {
-        // stop quietly on transient test mock absence
+        // ignore transient poll error in tests
       }
     };
     void poll();
     pollTimerRef.current = window.setInterval(() => void poll(), 2000);
+  };
+
+  // Quick Start orchestrator (`UI-V2-04`: cold install -> seeded hall in <= 3 clicks using existing resolvers!)
+  const runQuickStart = async (startFrom: QuickStepId = 'project') => {
+    setQuickRunning(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const order: QuickStepId[] = ['project', 'keys', 'capabilities', 'seed'];
+    const startIdx = order.indexOf(startFrom);
+
+    try {
+      if (startIdx <= 0) {
+        setQuickSteps((p) => ({ ...p, project: { status: 'running', note: 'Saving ops project…' } }));
+        await invokeResolver('saveSetup', {
+          opsProjectKey: opsKey.trim().toUpperCase() || 'ITO',
+          ...(serviceDeskId.trim() ? { serviceDeskId: serviceDeskId.trim() } : {}),
+          ...(waveRequestTypeId.trim() ? { waveRequestTypeId: waveRequestTypeId.trim() } : {}),
+          jsmAvailable,
+          netboxTargetKind,
+          swapPowerOnWindowMin: Math.max(1, Number.parseInt(powerOnMin, 10) || 30),
+          burnInSoakHours: Math.max(1, Number.parseInt(burnInHours, 10) || 24),
+        });
+        setQuickSteps((p) => ({ ...p, project: { status: 'done', note: opsKey.trim().toUpperCase() || 'ITO' } }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setQuickSteps((p) => ({ ...p, project: { status: 'error', note: msg } }));
+      setQuickRunning(false);
+      return;
+    }
+
+    try {
+      if (startIdx <= 1) {
+        setQuickSteps((p) => ({ ...p, keys: { status: 'running', note: 'Creating custody, bridge, and runner keys…' } }));
+        if ((setup?.publicKeys?.custody.length ?? 0) === 0) {
+          await invokeResolver('rotateSigningKey', { purpose: 'CUSTODY' });
+        }
+        if ((setup?.publicKeys?.bridge.length ?? 0) === 0) {
+          await invokeResolver('rotateSigningKey', { purpose: 'BRIDGE' });
+        }
+        const hmac = await invokeResolver<{ keyId: string; secretOnce: string; previousKeyId: string | null }>('rotateHmac');
+        setHmacSecretOnce(hmac);
+        setQuickSteps((p) => ({ ...p, keys: { status: 'done', note: 'Custody, bridge, and runner keys created' } }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setQuickSteps((p) => ({ ...p, keys: { status: 'error', note: msg } }));
+      setQuickRunning(false);
+      return;
+    }
+
+    try {
+      if (startIdx <= 2) {
+        setQuickSteps((p) => ({ ...p, capabilities: { status: 'running', note: 'Checking SQL, realtime, LLM, and JSM…' } }));
+        const probe = await invokeResolver<CapabilityProbeResult>('probeCapabilities');
+        setCapProbe(probe.capabilities);
+        setQuickSteps((p) => ({
+          ...p,
+          capabilities: {
+            status: 'done',
+            note: `JSM ${probe.capabilities.jsmAvailable ? 'available' : 'simulator'} · LLM ${probe.capabilities.llmAvailable ? (probe.capabilities.llmModel ?? 'available') : 'template'}`,
+          },
+        }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setQuickSteps((p) => ({ ...p, capabilities: { status: 'error', note: msg } }));
+      setQuickRunning(false);
+      return;
+    }
+
+    try {
+      if (startIdx <= 3) {
+        setQuickSteps((p) => ({ ...p, seed: { status: 'running', note: `Seeding 2,048 GPUs (seed ${seedVal})…` } }));
+        const seedNum = Number.parseInt(seedVal, 10) || 20261222;
+        const res = await invokeResolver<{ jobId: string; coalesced: boolean }>('seedDemo', {
+          seed: seedNum,
+          profile: seedProfile,
+          clientRequestId: createClientRequestId('seed'),
+        });
+        startJobPolling(res.jobId);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setQuickSteps((p) => ({ ...p, seed: { status: 'error', note: msg } }));
+      setQuickRunning(false);
+    }
   };
 
   // Step 1 save
@@ -255,7 +383,7 @@ export default function AdminPage() {
         swapPowerOnWindowMin: Math.max(1, Number.parseInt(powerOnMin, 10) || 30),
         burnInSoakHours: Math.max(1, Number.parseInt(burnInHours, 10) || 24),
       });
-      setStatusMsg(`Saved Step 1 setup (Ops Project ${opsKey.trim().toUpperCase()}).`);
+      setStatusMsg(`Saved ops project ${opsKey.trim().toUpperCase()}.`);
       await loadSetup();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -264,7 +392,6 @@ export default function AdminPage() {
     }
   };
 
-  // Step 2 save cages & bridge binding
   const missingBridgeCages = cages.filter((c) => !c.bridgeIssueKey);
   const step2Valid = cages.length === 0 || missingBridgeCages.length === 0 || driftMcpOnlyConfirmed;
 
@@ -340,7 +467,7 @@ export default function AdminPage() {
         clientRequestId: createClientRequestId('brgcreate'),
       });
       setCages((prev) => prev.map((c) => (c.cageId === res.cageId ? { ...c, bridgeIssueKey: res.issueKey } : c)));
-      setStatusMsg(`Created & bound NetBox bridge issue ${res.issueKey} for cage ${res.cageId}.`);
+      setStatusMsg(`Created and bound bridge issue ${res.issueKey} for cage ${res.cageId}.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -361,7 +488,7 @@ export default function AdminPage() {
         clientRequestId: createClientRequestId('brgbind'),
       });
       setCages((prev) => prev.map((c) => (c.cageId === res.cageId ? { ...c, bridgeIssueKey: res.issueKey } : c)));
-      setStatusMsg(`Validated & bound existing bridge issue ${res.issueKey} to cage ${res.cageId}.`);
+      setStatusMsg(`Validated and bound existing bridge issue ${res.issueKey} to cage ${res.cageId}.`);
       setBindInputs((prev) => ({ ...prev, [cageId]: '' }));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -370,18 +497,13 @@ export default function AdminPage() {
     }
   };
 
-  // Step 3 key rotations
   const onRotateHmac = async () => {
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await invokeResolver<{
-        keyId: string;
-        secretOnce: string;
-        previousKeyId: string | null;
-      }>('rotateHmac');
+      const res = await invokeResolver<{ keyId: string; secretOnce: string; previousKeyId: string | null }>('rotateHmac');
       setHmacSecretOnce(res);
-      setStatusMsg(`Rotated HMAC secret (${res.keyId}). Copy now — never displayed again.`);
+      setStatusMsg(`Rotated runner HMAC secret (${res.keyId}). Copy it now — it is shown only once.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -394,7 +516,7 @@ export default function AdminPage() {
     setErrorMsg(null);
     try {
       const res = await invokeResolver<{ keyId: string; purpose: string }>('rotateSigningKey', { purpose });
-      setStatusMsg(`Generated new Ed25519 ${res.purpose} signing key ${res.keyId}.`);
+      setStatusMsg(`Generated new Ed25519 ${res.purpose.toLowerCase()} signing key ${res.keyId}.`);
       await loadSetup();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -403,7 +525,6 @@ export default function AdminPage() {
     }
   };
 
-  // Step 5 validator live probe & heartbeat
   const onVerifyValidatorLive = async () => {
     setBusy(true);
     setErrorMsg(null);
@@ -418,14 +539,13 @@ export default function AdminPage() {
     }
   };
 
-  // Step 6 capabilities, seed, cleanup, integrity
   const onProbeCapabilities = async () => {
     setBusy(true);
     setErrorMsg(null);
     try {
       const res = await invokeResolver<CapabilityProbeResult>('probeCapabilities');
       setCapProbe(res.capabilities);
-      setStatusMsg('Capability probe completed.');
+      setStatusMsg('Capability check completed.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -444,7 +564,7 @@ export default function AdminPage() {
         profile: seedProfile,
         clientRequestId: createClientRequestId('seed'),
       });
-      setStatusMsg(`Demo Seed (${seedProfile === 'L' ? '16,384' : '2,048'} GPUs, seed ${seedNum}) queued: ${res.jobId}`);
+      setStatusMsg(`Seeding demo hall (${seedProfile === 'L' ? '16,384' : '2,048'} GPUs, seed ${seedNum})…`);
       startJobPolling(res.jobId);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -458,8 +578,11 @@ export default function AdminPage() {
     setErrorMsg(null);
     try {
       const res = await invokeResolver<{ jobId: string; batchId: string }>('cleanupDemo', {});
-      setCleanupReport(`Cleanup queued for batch ${res.batchId} (job ${res.jobId}).`);
-      startJobPolling(res.jobId);
+      setCleanupReport(`Cleaning up demo batch ${res.batchId} (job ${res.jobId.slice(0, 10)})…`);
+      setQuickDone(false);
+      startJobPolling(res.jobId, (job) => {
+        if (job.status === 'DONE') setCleanupReport(`Demo batch ${res.batchId} cleaned up.`);
+      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -475,811 +598,903 @@ bridge_public_key_b64: '${setup?.publicKeys?.bridge?.[0]?.public_key_b64 ?? '<ro
 # Run: netbox-sync-agent apply --dry-run   (or --execute && netbox-sync-agent ack)`;
 
   const heartbeat = setup?.validatorHeartbeat;
+  const seedPct = activeJob ? Math.round(activeJob.progress_ppm / 10_000) : 0;
+
+  const renderStepGlyph = (st: QuickStepStatus) =>
+    st === 'done' ? '✓' : st === 'running' ? '●' : st === 'error' ? '×' : '○';
 
   return (
-    <main class="hs-panel-surface" aria-label="HOTSWAP-THERMAL Administration" data-testid="admin-wizard">
-      <div class="hs-banner">
-        <div>
-          <div class="hs-meta">ADMINISTRATION · 6-STEP DRAWING SET WIZARD</div>
-          <h1 class="hs-wordmark" style={{ fontSize: '16px', marginTop: '2px' }}>
-            HOTSWAP-THERMAL Setup
-          </h1>
+    <main class="hs-admin-wrap" aria-label="HOTSWAP-THERMAL setup" data-testid="admin-wizard">
+      {/* QUICK START HERO (`UI-V2-04`: cold install -> seeded hall in <= 3 clicks) */}
+      <section class="hs-section" data-testid="admin-quickstart">
+        <div class="hs-col-tight">
+          <h1 class="hs-title">Set up the demo hall</h1>
+          <p class="hs-lead">
+            Seeds a sample hall with 2,048 GPUs so you can inspect fault triage, plan swaps, and test the dual
+            certificate. Takes about 90 seconds.
+          </p>
         </div>
-        <span class="hs-chip hs-chip-opt">RUNS ON ATLASSIAN · ZERO EGRESS</span>
-      </div>
 
-      {/* 6-Step Progress Navigation (`aria-current="step"`) */}
-      <nav aria-label="Setup wizard steps">
-        <ol class="hs-wizard-steps">
-          {STEPS.map((s) => (
-            <li key={s.num}>
+        <ul class="hs-checklist" aria-live="polite" data-testid="quickstart-checklist">
+          {(
+            [
+              ['project', 'Ops project', `${opsKey || 'ITO'}${waveRequestTypeId ? `, request type ${waveRequestTypeId}` : ''}`],
+              ['keys', 'Signing keys', 'Custody Ed25519, bridge Ed25519, and runner HMAC'],
+              ['capabilities', 'Capability check', 'SQL, realtime, LLM, and JSM'],
+              ['seed', 'Demo hall', `2,048 GPUs, seed ${seedVal}`],
+            ] as const
+          ).map(([id, title, defDesc]) => {
+            const st = quickSteps[id];
+            return (
+              <li key={id} class="hs-checklist-row" data-step-status={st.status}>
+                <div class="hs-row">
+                  <span
+                    class={
+                      st.status === 'done'
+                        ? 'hs-text-ok'
+                        : st.status === 'error'
+                          ? 'hs-text-fault'
+                          : 'hs-ink-2'
+                    }
+                    aria-hidden="true"
+                  >
+                    {renderStepGlyph(st.status)}
+                  </span>
+                  <div class="hs-col-tight">
+                    <span class="hs-label hs-ink-1">{title}</span>
+                    <span class="hs-note">{st.note ?? defDesc}</span>
+                  </div>
+                </div>
+                <div class="hs-row">
+                  {id === 'project' && (
+                    <button type="button" class="hs-btn hs-btn-quiet hs-btn-sm" onClick={() => goToStep(1)}>
+                      Change
+                    </button>
+                  )}
+                  {st.status === 'error' && (
+                    <button
+                      type="button"
+                      class="hs-btn hs-btn-sm"
+                      onClick={() => void runQuickStart(id)}
+                      data-testid={`btn-retry-${id}`}
+                    >
+                      Retry {title.toLowerCase()}
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+
+        {hmacSecretOnce && (
+          <div class="hs-portal-banner hs-portal-banner-warn" role="alert" data-testid="hmac-secret-once-panel">
+            <strong>Runner HMAC secret — copy now (shown once)</strong>
+            <div class="hs-id hs-break-all">
+              keyId: {hmacSecretOnce.keyId} · secret: {hmacSecretOnce.secretOnce}
+            </div>
+            <div class="hs-row">
+              <CopyButton value={hmacSecretOnce.secretOnce} label="Copy runner secret" />
+              <button type="button" class="hs-btn hs-btn-quiet" onClick={() => setHmacSecretOnce(null)}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeJob && (
+          <div class="hs-col-tight" data-testid="seed-job-progress">
+            <div class="hs-row-between">
+              <span class="hs-id">
+                {activeJob.job_type} · {activeJob.status}
+              </span>
+              <span class="hs-id">{seedPct}%</span>
+            </div>
+            <div class="hs-progress-track">
+              <div
+                class="hs-progress-fill"
+                ref={(el) => setCssVars(el, { '--hs-pct': `${seedPct}%` })}
+              />
+            </div>
+            {activeJob.last_error && <span class="hs-label hs-text-fault">{activeJob.last_error}</span>}
+          </div>
+        )}
+
+        <div class="hs-row-wrap">
+          <button
+            type="button"
+            class="hs-btn hs-btn-primary"
+            disabled={quickRunning || busy}
+            onClick={() => void runQuickStart('project')}
+            data-testid="btn-quickstart-setup"
+          >
+            {quickRunning ? 'Setting up demo hall…' : 'Set up demo hall'}
+          </button>
+          <button
+            type="button"
+            class="hs-btn hs-btn-quiet"
+            disabled={quickRunning || busy}
+            onClick={() => void onCleanupDemo()}
+          >
+            Clean up demo
+          </button>
+        </div>
+
+        {errorMsg && (
+          <div class="hs-portal-banner hs-portal-banner-fault" role="alert">
+            {errorMsg}
+          </div>
+        )}
+        {statusMsg && (
+          <div class="hs-portal-banner hs-portal-banner-ok" role="status">
+            {statusMsg}
+          </div>
+        )}
+        {cleanupReport && (
+          <div class="hs-label" role="status" data-testid="cleanup-report">
+            {cleanupReport}
+          </div>
+        )}
+
+        {quickDone && (
+          <div class="hs-col hs-rule-top" data-testid="quickstart-complete">
+            <div class="hs-section-title hs-text-ok">
+              Demo hall ready: 2,048 GPUs seeded in {opsKey || 'ITO'}.
+            </div>
+            <div class="hs-row-wrap">
               <button
                 type="button"
-                class="hs-wizard-step-btn"
-                aria-current={step === s.num ? 'step' : undefined}
-                onClick={() => goToStep(s.num)}
-                data-testid={`wizard-step-${s.num}`}
-              >
-                {s.title}
-              </button>
-            </li>
-          ))}
-        </ol>
-      </nav>
-
-      {errorMsg && (
-        <div class="hs-portal-banner hs-portal-banner-fault" role="alert">
-          {errorMsg}
-        </div>
-      )}
-      {statusMsg && (
-        <div class="hs-portal-banner hs-portal-banner-ok" role="status">
-          {statusMsg}
-        </div>
-      )}
-
-      {/* STEP 1: OPS PROJECT & JSM */}
-      {step === 1 && (
-        <form class="hs-section" onSubmit={(e) => void onSaveStep1(e)} data-testid="admin-step-1">
-          <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title">
-            STEP 1 · OPS PROJECT &amp; JSM REQUEST TYPE
-          </h2>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-            <div>
-              <label for="hs-admin-ops" class="hs-meta">
-                OPS PROJECT KEY (REQUIRED)
-              </label>
-              <input
-                id="hs-admin-ops"
-                type="text"
-                required
-                class="hs-input"
-                style={{ width: '100%' }}
-                value={opsKey}
-                onInput={(e) => setOpsKey((e.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
-            <div>
-              <label for="hs-admin-desk" class="hs-meta">
-                JSM SERVICE DESK ID
-              </label>
-              <input
-                id="hs-admin-desk"
-                type="text"
-                class="hs-input"
-                style={{ width: '100%' }}
-                placeholder="e.g. 1"
-                value={serviceDeskId}
-                onInput={(e) => setServiceDeskId((e.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
-            <div>
-              <label for="hs-admin-reqtype" class="hs-meta">
-                WAVE REQUEST TYPE ID
-              </label>
-              <input
-                id="hs-admin-reqtype"
-                type="text"
-                class="hs-input"
-                style={{ width: '100%' }}
-                placeholder="e.g. 12"
-                value={waveRequestTypeId}
-                onInput={(e) => setWaveRequestTypeId((e.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
-            <div>
-              <label for="hs-admin-nb-kind" class="hs-meta">
-                NETBOX TARGET KIND
-              </label>
-              <select
-                id="hs-admin-nb-kind"
-                class="hs-input"
-                style={{ width: '100%' }}
-                value={netboxTargetKind}
-                onChange={(e) =>
-                  setNetboxTargetKind((e.currentTarget as HTMLSelectElement).value as 'MODULE' | 'INVENTORY_ITEM')
+                class="hs-btn hs-btn-primary"
+                onClick={() =>
+                  void navigateToForgeModule('rack-wall-page').then((ok) => {
+                    if (!ok) setOpenWallFallback('Open Apps → HOTSWAP-THERMAL in the Jira sidebar.');
+                  })
                 }
+                data-testid="btn-open-rack-wall"
               >
-                <option value="MODULE">MODULE (NetBox 4.x)</option>
-                <option value="INVENTORY_ITEM">INVENTORY_ITEM</option>
-              </select>
+                Open rack wall
+              </button>
             </div>
-            <div>
-              <label for="hs-admin-pwron" class="hs-meta">
-                POWER-ON WINDOW (MINUTES)
-              </label>
-              <input
-                id="hs-admin-pwron"
-                type="number"
-                min={1}
-                max={1440}
-                class="hs-input"
-                style={{ width: '100%' }}
-                value={powerOnMin}
-                onInput={(e) => setPowerOnMin((e.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
-            <div>
-              <label for="hs-admin-soak" class="hs-meta">
-                BURN-IN SOAK HOURS
-              </label>
-              <input
-                id="hs-admin-soak"
-                type="number"
-                min={1}
-                max={168}
-                class="hs-input"
-                style={{ width: '100%' }}
-                value={burnInHours}
-                onInput={(e) => setBurnInHours((e.currentTarget as HTMLInputElement).value)}
-              />
+            {openWallFallback && <div class="hs-note">{openWallFallback}</div>}
+
+            <div class="hs-col-tight hs-mt-2">
+              <div class="hs-label hs-ink-1">Try these first</div>
+              <ol class="hs-col-tight hs-m-0">
+                <li>Click a red cell to see why that slot is faulted.</li>
+                <li>Press S to plan swaps and compare them with the greedy baseline.</li>
+                <li>Open the certificate and run the tamper test.</li>
+              </ol>
             </div>
           </div>
+        )}
+      </section>
 
-          <label class="hs-portal-check" style={{ marginTop: '8px' }}>
-            <input
-              type="checkbox"
-              checked={jsmAvailable}
-              onChange={(e) => setJsmAvailable((e.currentTarget as HTMLInputElement).checked)}
-            />
-            <span>JSM Customer Portal available for zero-seat-tax Remote-Hands cut-sheets</span>
-          </label>
+      {/* ADVANCED SETUP DISCLOSURE (Full 6-step vertical stepper) */}
+      <details
+        class="hs-disclosure hs-rule-top"
+        open={advancedOpen}
+        onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}
+        data-testid="advanced-setup-disclosure"
+      >
+        <summary>Advanced setup (6 steps)</summary>
 
-          <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
-            <button type="submit" class="hs-btn hs-btn-primary" disabled={busy} data-testid="btn-save-step1">
-              {busy ? 'Saving…' : 'Save Step 1'}
-            </button>
-            <button type="button" class="hs-btn" onClick={() => goToStep(2)}>
-              Next: Cages &amp; Bridge →
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* STEP 2: CAGE <-> PROJECT MAP, TECH CAP & BRIDGE ISSUE BINDING (`T-UX-41..42`) */}
-      {step === 2 && (
-        <div class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} data-testid="admin-step-2">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title" style={{ margin: 0 }}>
-              STEP 2 · CAGES, TECH CAP (tech_cap_swaps) &amp; NETBOX BRIDGE BINDING
-            </h2>
-            <button
-              type="button"
-              class="hs-btn"
-              onClick={() =>
-                setCages((prev) => [
-                  ...prev,
-                  {
-                    cageId: `SPC-${String.fromCharCode(65 + prev.length)}`,
-                    siteCode: 'SJC1',
-                    hall: 'H1',
-                    projectKey: opsKey || 'ITO',
-                    techCapSwaps: 6,
-                    laborCents: 12_000,
-                    remoteHandsCsv: '',
-                    bridgeIssueKey: null,
-                  },
-                ])
-              }
-            >
-              + Add Cage
-            </button>
-          </div>
-
-          <table class="hs-table">
-            <thead>
-              <tr>
-                <th scope="col">Cage ID</th>
-                <th scope="col">Project</th>
-                <th scope="col">Tech Cap (Swaps)</th>
-                <th scope="col">Remote-Hands AAIDs</th>
-                <th scope="col">NetBox Bridge Issue</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cages.map((c, idx) => (
-                <tr key={`${c.cageId}:${idx}`}>
-                  <td>
-                    <input
-                      type="text"
-                      aria-label={`Cage ID row ${idx + 1}`}
-                      class="hs-input"
-                      style={{ width: '88px' }}
-                      value={c.cageId}
-                      onInput={(e) => {
-                        const val = (e.currentTarget as HTMLInputElement).value;
-                        setCages((prev) => prev.map((r, i) => (i === idx ? { ...r, cageId: val } : r)));
-                      }}
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="text"
-                      aria-label={`Project key for ${c.cageId}`}
-                      class="hs-input"
-                      style={{ width: '76px' }}
-                      value={c.projectKey}
-                      onInput={(e) => {
-                        const val = (e.currentTarget as HTMLInputElement).value.toUpperCase();
-                        setCages((prev) => prev.map((r, i) => (i === idx ? { ...r, projectKey: val } : r)));
-                      }}
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="number"
-                      min={1}
-                      max={64}
-                      aria-label={`Tech cap swaps for ${c.cageId}`}
-                      class="hs-input"
-                      style={{ width: '64px' }}
-                      value={c.techCapSwaps}
-                      onInput={(e) => {
-                        const val = Number.parseInt((e.currentTarget as HTMLInputElement).value, 10) || 1;
-                        setCages((prev) => prev.map((r, i) => (i === idx ? { ...r, techCapSwaps: val } : r)));
-                      }}
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="text"
-                      aria-label={`Remote hands AAIDs for ${c.cageId}`}
-                      class="hs-input"
-                      style={{ width: '160px' }}
-                      placeholder="aaid-1, aaid-2"
-                      value={c.remoteHandsCsv}
-                      onInput={(e) => {
-                        const val = (e.currentTarget as HTMLInputElement).value;
-                        setCages((prev) => prev.map((r, i) => (i === idx ? { ...r, remoteHandsCsv: val } : r)));
-                      }}
-                    />
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap' }}>
-                      {c.bridgeIssueKey ? (
-                        <span class="hs-chip hs-chip-ok" data-testid={`bridge-bound-${c.cageId}`}>
-                          {c.bridgeIssueKey} ✓
-                        </span>
-                      ) : (
-                        <span class="hs-chip hs-chip-warn">UNBOUND</span>
-                      )}
-                      <button
-                        type="button"
-                        class="hs-btn hs-btn-primary"
-                        disabled={busy}
-                        onClick={() => void onCreateBridgeIssue(c.cageId)}
-                        data-testid={`btn-create-bridge-${c.cageId}`}
-                      >
-                        Create bridge issue
-                      </button>
-                      <input
-                        type="text"
-                        aria-label={`Existing issue key to bind for ${c.cageId}`}
-                        class="hs-input"
-                        style={{ width: '92px' }}
-                        placeholder="ITO-101"
-                        value={bindInputs[c.cageId] ?? ''}
-                        onInput={(e) =>
-                          setBindInputs((prev) => ({
-                            ...prev,
-                            [c.cageId]: (e.currentTarget as HTMLInputElement).value.toUpperCase(),
-                          }))
-                        }
-                      />
-                      <button
-                        type="button"
-                        class="hs-btn"
-                        disabled={busy || !(bindInputs[c.cageId] ?? '').trim()}
-                        onClick={() => void onBindBridgeIssue(c.cageId)}
-                        data-testid={`btn-bind-bridge-${c.cageId}`}
-                      >
-                        Bind existing
-                      </button>
-                      <button
-                        type="button"
-                        class="hs-btn hs-btn-danger"
-                        disabled={busy}
-                        onClick={() => void onRemoveCage(idx, c.cageId)}
-                        data-testid={`btn-remove-cage-${c.cageId}`}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </td>
-                </tr>
+        <div class="hs-col-lg hs-mt-3">
+          <nav aria-label="Setup wizard steps">
+            <ol class="hs-wizard-steps">
+              {STEPS.map((s) => (
+                <li key={s.num}>
+                  <button
+                    type="button"
+                    class="hs-wizard-step-btn"
+                    aria-current={step === s.num ? 'step' : undefined}
+                    onClick={() => goToStep(s.num)}
+                    data-testid={`wizard-step-${s.num}`}
+                  >
+                    {s.title}
+                  </button>
+                </li>
               ))}
-            </tbody>
-          </table>
+            </ol>
+          </nav>
 
-          {missingBridgeCages.length > 0 && (
-            <div class="hs-portal-banner hs-portal-banner-warn" data-testid="step2-bridge-validation-warning">
-              <strong>
-                {missingBridgeCages.length} cage(s) lack a bound NetBox bridge issue (
-                {missingBridgeCages.map((c) => c.cageId).join(', ')}).
-              </strong>
+          {/* STEP 1 */}
+          {step === 1 && (
+            <form class="hs-section" onSubmit={(e) => void onSaveStep1(e)} data-testid="admin-step-1">
+              <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title">
+                Ops project and request type
+              </h2>
+              <div class="hs-grid-auto">
+                <div class="hs-col-tight">
+                  <label for="hs-admin-ops" class="hs-label">
+                    Ops project key
+                  </label>
+                  <input
+                    id="hs-admin-ops"
+                    type="text"
+                    required
+                    class="hs-input hs-id hs-w-full"
+                    value={opsKey}
+                    onInput={(e) => setOpsKey((e.currentTarget as HTMLInputElement).value)}
+                  />
+                </div>
+                <div class="hs-col-tight">
+                  <label for="hs-admin-desk" class="hs-label">
+                    JSM service desk ID
+                  </label>
+                  <input
+                    id="hs-admin-desk"
+                    type="text"
+                    class="hs-input hs-id hs-w-full"
+                    placeholder="e.g. 2"
+                    value={serviceDeskId}
+                    onInput={(e) => setServiceDeskId((e.currentTarget as HTMLInputElement).value)}
+                  />
+                </div>
+                <div class="hs-col-tight">
+                  <label for="hs-admin-reqtype" class="hs-label">
+                    Wave request type ID
+                  </label>
+                  <input
+                    id="hs-admin-reqtype"
+                    type="text"
+                    class="hs-input hs-id hs-w-full"
+                    placeholder="e.g. 27"
+                    value={waveRequestTypeId}
+                    onInput={(e) => setWaveRequestTypeId((e.currentTarget as HTMLInputElement).value)}
+                  />
+                </div>
+                <div class="hs-col-tight">
+                  <label for="hs-admin-nb-kind" class="hs-label">
+                    NetBox target kind
+                  </label>
+                  <select
+                    id="hs-admin-nb-kind"
+                    class="hs-select hs-w-full"
+                    value={netboxTargetKind}
+                    onChange={(e) =>
+                      setNetboxTargetKind((e.currentTarget as HTMLSelectElement).value as 'MODULE' | 'INVENTORY_ITEM')
+                    }
+                  >
+                    <option value="MODULE">Module (NetBox 4.x)</option>
+                    <option value="INVENTORY_ITEM">Inventory item</option>
+                  </select>
+                </div>
+                <div class="hs-col-tight">
+                  <label for="hs-admin-pwron" class="hs-label">
+                    Power-on window (minutes)
+                  </label>
+                  <input
+                    id="hs-admin-pwron"
+                    type="number"
+                    min={1}
+                    max={1440}
+                    class="hs-input hs-id hs-w-full"
+                    value={powerOnMin}
+                    onInput={(e) => setPowerOnMin((e.currentTarget as HTMLInputElement).value)}
+                  />
+                </div>
+                <div class="hs-col-tight">
+                  <label for="hs-admin-soak" class="hs-label">
+                    Burn-in soak hours
+                  </label>
+                  <input
+                    id="hs-admin-soak"
+                    type="number"
+                    min={1}
+                    max={168}
+                    class="hs-input hs-id hs-w-full"
+                    value={burnInHours}
+                    onInput={(e) => setBurnInHours((e.currentTarget as HTMLInputElement).value)}
+                  />
+                </div>
+              </div>
+
               <label class="hs-portal-check">
                 <input
                   type="checkbox"
-                  checked={driftMcpOnlyConfirmed}
-                  onChange={(e) => setDriftMcpOnlyConfirmed((e.currentTarget as HTMLInputElement).checked)}
-                  data-testid="chk-drift-mcp-only"
+                  checked={jsmAvailable}
+                  onChange={(e) => setJsmAvailable((e.currentTarget as HTMLInputElement).checked)}
                 />
-                <span>DRIFT deltas via MCP/CLI only (explicitly bypass cage bridge issue requirement)</span>
+                <span>JSM customer portal available for remote-hands cut-sheets</span>
               </label>
-            </div>
+
+              <div class="hs-row-wrap">
+                <button type="submit" class="hs-btn hs-btn-primary" disabled={busy} data-testid="btn-save-step1">
+                  {busy ? 'Saving…' : 'Save project settings'}
+                </button>
+                <button type="button" class="hs-btn" onClick={() => goToStep(2)}>
+                  Next: Cages and bridge
+                </button>
+              </div>
+            </form>
           )}
 
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button type="button" class="hs-btn" onClick={() => goToStep(1)}>
-              ← Step 1
-            </button>
-            <button
-              type="button"
-              class="hs-btn hs-btn-primary"
-              disabled={busy || cages.length === 0}
-              onClick={() => void onSaveCages()}
-              data-testid="btn-save-cages"
-            >
-              Save Cages
-            </button>
-            <button
-              type="button"
-              class="hs-btn"
-              disabled={!step2Valid}
-              onClick={() => goToStep(3)}
-              data-testid="btn-step2-next"
-            >
-              Next: Signing Keys →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* STEP 3: CRYPTOGRAPHIC KEYS */}
-      {step === 3 && (
-        <div class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} data-testid="admin-step-3">
-          <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title" style={{ margin: 0 }}>
-            STEP 3 · WEBTRIGGER HMAC &amp; ED25519 SIGNING KEYS
-          </h2>
-
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              class="hs-btn hs-btn-primary"
-              disabled={busy}
-              onClick={() => void onRotateHmac()}
-              data-testid="btn-rotate-hmac"
-            >
-              Generate / Rotate HMAC Secret
-            </button>
-            <button
-              type="button"
-              class="hs-btn"
-              disabled={busy}
-              onClick={() => void onRotateSigningKey('CUSTODY')}
-              data-testid="btn-rotate-custody-key"
-            >
-              {(setup?.publicKeys?.custody.length ?? 0) === 0
-                ? 'Generate Custody Ed25519 Key'
-                : 'Rotate Custody Ed25519 Key'}
-            </button>
-            <button
-              type="button"
-              class="hs-btn"
-              disabled={busy}
-              onClick={() => void onRotateSigningKey('BRIDGE')}
-              data-testid="btn-rotate-bridge-key"
-            >
-              {(setup?.publicKeys?.bridge.length ?? 0) === 0
-                ? 'Generate Bridge Ed25519 Key'
-                : 'Rotate Bridge Ed25519 Key'}
-            </button>
-          </div>
-
-          {hmacSecretOnce && (
-            <div class="hs-portal-banner hs-portal-banner-warn" role="alert" data-testid="hmac-secret-once-panel">
-              <strong>ONE-TIME HMAC SECRET — COPY NOW (NEVER SHOWN AGAIN)</strong>
-              <div class="hs-mono" style={{ fontSize: '12px', wordBreak: 'break-all' }}>
-                keyId: {hmacSecretOnce.keyId} · secret: {hmacSecretOnce.secretOnce}
+          {/* STEP 2 */}
+          {step === 2 && (
+            <div class="hs-section" data-testid="admin-step-2">
+              <div class="hs-row-between">
+                <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title">
+                  Cages and NetBox bridge
+                </h2>
+                <button
+                  type="button"
+                  class="hs-btn"
+                  onClick={() =>
+                    setCages((prev) => [
+                      ...prev,
+                      {
+                        cageId: `SPC-${String.fromCharCode(65 + prev.length)}`,
+                        siteCode: 'SJC1',
+                        hall: 'H1',
+                        projectKey: opsKey || 'ITO',
+                        techCapSwaps: 6,
+                        laborCents: 12_000,
+                        remoteHandsCsv: '',
+                        bridgeIssueKey: null,
+                      },
+                    ])
+                  }
+                >
+                  Add cage
+                </button>
               </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <CopyButton value={hmacSecretOnce.secretOnce} label="Copy HMAC Secret" />
-                <button type="button" class="hs-btn" onClick={() => setHmacSecretOnce(null)}>
-                  I have stored this secret
+
+              <div class="hs-scroll-x">
+                <table class="hs-table hs-table-dense">
+                  <thead>
+                    <tr>
+                      <th scope="col">Cage</th>
+                      <th scope="col">Project</th>
+                      <th scope="col">Swaps/wave</th>
+                      <th scope="col">Remote-hands AAIDs</th>
+                      <th scope="col">NetBox bridge issue</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cages.map((c, idx) => (
+                      <tr key={`${c.cageId}:${idx}`}>
+                        <td>
+                          <input
+                            type="text"
+                            aria-label={`Cage ID row ${idx + 1}`}
+                            class="hs-input hs-id"
+                            size={8}
+                            value={c.cageId}
+                            onInput={(e) => {
+                              const val = (e.currentTarget as HTMLInputElement).value;
+                              setCages((prev) => prev.map((r, i) => (i === idx ? { ...r, cageId: val } : r)));
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            aria-label={`Project key for ${c.cageId}`}
+                            class="hs-input hs-id"
+                            size={6}
+                            value={c.projectKey}
+                            onInput={(e) => {
+                              const val = (e.currentTarget as HTMLInputElement).value.toUpperCase();
+                              setCages((prev) => prev.map((r, i) => (i === idx ? { ...r, projectKey: val } : r)));
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min={1}
+                            max={64}
+                            aria-label={`Tech cap swaps for ${c.cageId}`}
+                            class="hs-input hs-id"
+                            size={4}
+                            value={c.techCapSwaps}
+                            onInput={(e) => {
+                              const val = Number.parseInt((e.currentTarget as HTMLInputElement).value, 10) || 1;
+                              setCages((prev) => prev.map((r, i) => (i === idx ? { ...r, techCapSwaps: val } : r)));
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="text"
+                            aria-label={`Remote hands AAIDs for ${c.cageId}`}
+                            class="hs-input hs-id"
+                            size={16}
+                            placeholder="aaid-1, aaid-2"
+                            value={c.remoteHandsCsv}
+                            onInput={(e) => {
+                              const val = (e.currentTarget as HTMLInputElement).value;
+                              setCages((prev) => prev.map((r, i) => (i === idx ? { ...r, remoteHandsCsv: val } : r)));
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <div class="hs-row-wrap">
+                            {c.bridgeIssueKey ? (
+                              <span class="hs-chip hs-chip-ok" data-testid={`bridge-bound-${c.cageId}`}>
+                                {c.bridgeIssueKey} ✓
+                              </span>
+                            ) : (
+                              <span class="hs-chip hs-chip-warn">Unbound</span>
+                            )}
+                            <button
+                              type="button"
+                              class="hs-btn hs-btn-sm"
+                              disabled={busy}
+                              onClick={() => void onCreateBridgeIssue(c.cageId)}
+                              data-testid={`btn-create-bridge-${c.cageId}`}
+                            >
+                              Create bridge issue
+                            </button>
+                            <input
+                              type="text"
+                              aria-label={`Existing issue key to bind for ${c.cageId}`}
+                              class="hs-input hs-id"
+                              size={8}
+                              placeholder="ITO-101"
+                              value={bindInputs[c.cageId] ?? ''}
+                              onInput={(e) =>
+                                setBindInputs((prev) => ({
+                                  ...prev,
+                                  [c.cageId]: (e.currentTarget as HTMLInputElement).value.toUpperCase(),
+                                }))
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="hs-btn hs-btn-sm"
+                              disabled={busy || !(bindInputs[c.cageId] ?? '').trim()}
+                              onClick={() => void onBindBridgeIssue(c.cageId)}
+                              data-testid={`btn-bind-bridge-${c.cageId}`}
+                            >
+                              Bind existing
+                            </button>
+                            <button
+                              type="button"
+                              class="hs-btn hs-btn-danger hs-btn-sm"
+                              disabled={busy}
+                              onClick={() => void onRemoveCage(idx, c.cageId)}
+                              data-testid={`btn-remove-cage-${c.cageId}`}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {missingBridgeCages.length > 0 && (
+                <div class="hs-portal-banner hs-portal-banner-warn" data-testid="step2-bridge-validation-warning">
+                  <strong>
+                    {missingBridgeCages.length} cage(s) lack a bound NetBox bridge issue (
+                    {missingBridgeCages.map((c) => c.cageId).join(', ')}).
+                  </strong>
+                  <label class="hs-portal-check">
+                    <input
+                      type="checkbox"
+                      checked={driftMcpOnlyConfirmed}
+                      onChange={(e) => setDriftMcpOnlyConfirmed((e.currentTarget as HTMLInputElement).checked)}
+                      data-testid="chk-drift-mcp-only"
+                    />
+                    <span>DRIFT deltas via MCP/CLI only (bypass cage bridge issue requirement)</span>
+                  </label>
+                </div>
+              )}
+
+              <div class="hs-row-wrap">
+                <button type="button" class="hs-btn hs-btn-quiet" onClick={() => goToStep(1)}>
+                  Back
+                </button>
+                <button
+                  type="button"
+                  class="hs-btn hs-btn-primary"
+                  disabled={busy || cages.length === 0}
+                  onClick={() => void onSaveCages()}
+                  data-testid="btn-save-cages"
+                >
+                  Save cages
+                </button>
+                <button
+                  type="button"
+                  class="hs-btn"
+                  disabled={!step2Valid}
+                  onClick={() => goToStep(3)}
+                  data-testid="btn-step2-next"
+                >
+                  Next: Signing keys
                 </button>
               </div>
             </div>
           )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
-            <div class="hs-portal-section">
-              <div class="hs-meta">CUSTODY ED25519 PUBLIC KEYS ({setup?.publicKeys?.custody.length ?? 0})</div>
-              {(setup?.publicKeys?.custody ?? []).map((k) => (
-                <div key={k.key_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                  <span class="hs-mono" style={{ fontSize: '11px' }}>
-                    {k.key_id} {k.retired_at > 0 ? '(RETIRED)' : '(ACTIVE)'}
-                  </span>
-                  <CopyButton value={k.public_key_b64} label="Copy PubKey" compact />
-                </div>
-              ))}
-            </div>
-            <div class="hs-portal-section">
-              <div class="hs-meta">BRIDGE ED25519 PUBLIC KEYS ({setup?.publicKeys?.bridge.length ?? 0})</div>
-              {(setup?.publicKeys?.bridge ?? []).map((k) => (
-                <div key={k.key_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                  <span class="hs-mono" style={{ fontSize: '11px' }}>
-                    {k.key_id} {k.retired_at > 0 ? '(RETIRED)' : '(ACTIVE)'}
-                  </span>
-                  <CopyButton value={k.public_key_b64} label="Copy PubKey" compact />
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button type="button" class="hs-btn" onClick={() => goToStep(2)}>
-              ← Step 2
-            </button>
-            <button type="button" class="hs-btn" onClick={() => goToStep(4)}>
-              Next: Webtriggers &amp; CLI →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* STEP 4: WEBTRIGGER URLS & RUNNER CONFIG */}
-      {step === 4 && (
-        <div class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} data-testid="admin-step-4">
-          <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title" style={{ margin: 0 }}>
-            STEP 4 · WEBTRIGGER ENDPOINTS &amp; NETBOX-SYNC-AGENT CONFIG
-          </h2>
-
-          <dl class="hs-explain-kv">
-            <dt>Telemetry Ingest Webtrigger</dt>
-            <dd>
-              {setup?.webtriggerUrls.telemetryIngest ? (
-                <CopyButton value={setup.webtriggerUrls.telemetryIngest} label="Copy Ingest URL" compact />
-              ) : (
-                'Not provisioned yet'
-              )}
-            </dd>
-            <dt>NetBox ACK Webtrigger</dt>
-            <dd>
-              {setup?.webtriggerUrls.netboxAck ? (
-                <CopyButton value={setup.webtriggerUrls.netboxAck} label="Copy ACK URL" compact />
-              ) : (
-                'Not provisioned yet'
-              )}
-            </dd>
-          </dl>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span class="hs-meta">NETBOX SYNC AGENT CONFIG SNIPPET</span>
-            <CopyButton value={runnerConfigSnippet} label="Copy Runner Config" />
-          </div>
-          <pre
-            class="hs-mono"
-            style={{
-              margin: 0,
-              padding: '8px',
-              background: 'var(--hs-bg-0)',
-              border: '1px solid var(--hs-line)',
-              fontSize: '11px',
-              whiteSpace: 'pre-wrap',
-            }}
-          >
-            {runnerConfigSnippet}
-          </pre>
-
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button type="button" class="hs-btn" onClick={() => goToStep(3)}>
-              ← Step 3
-            </button>
-            <button type="button" class="hs-btn" onClick={() => goToStep(5)}>
-              Next: Validator Gate →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* STEP 5: WORKFLOW VALIDATOR (PASSIVE HEARTBEAT + LIVE PROBE) */}
-      {step === 5 && (
-        <div class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} data-testid="admin-step-5">
-          <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title" style={{ margin: 0 }}>
-            STEP 5 · WORKFLOW VALIDATOR (verified-swap-gate)
-          </h2>
-          <p style={{ margin: 0, fontSize: '12px', color: 'var(--hs-text-2)' }}>
-            HOTSWAP-THERMAL requests zero <code>manage:jira-configuration</code> scope. Attach the{' '}
-            <strong>HOTSWAP Verified Swap Gate</strong> workflow validator to the Done/Resolve transition of your Ops
-            project workflow in{' '}
-            <a
-              href={`/jira/settings/projects/${encodeURIComponent(opsKey || 'ITO')}/workflows`}
-              target="_top"
-              style={{ color: 'var(--hs-optimal)' }}
-              data-testid="workflow-editor-link"
-              onClick={(e) => {
-                e.preventDefault();
-                void openHostPath(`/jira/settings/projects/${encodeURIComponent(opsKey || 'ITO')}/workflows`);
-              }}
-            >
-              Jira Project Settings → Workflows ({opsKey || 'ITO'})
-            </a>
-            .
-          </p>
-
-          <div class="hs-portal-section" data-testid="validator-heartbeat-panel">
-            <div class="hs-meta">(a) PASSIVE VALIDATOR HEARTBEAT (validator.lastSeen)</div>
-            <div class="hs-mono" style={{ fontSize: '12px', color: heartbeat?.at ? 'var(--hs-verified)' : 'var(--hs-warn)' }}>
-              {heartbeat?.at && heartbeat.issueKey
-                ? `Invoked ${formatMinutesAgo(heartbeat.at)} on ${heartbeat.issueKey} ✓`
-                : 'Never invoked'}
-            </div>
-          </div>
-
-          <div class="hs-portal-section" data-testid="validator-live-probe-panel">
-            <div class="hs-meta">(b) LIVE ATTACHMENT PROBE (probeValidatorLive)</div>
-            <p style={{ margin: 0, fontSize: '12px', color: 'var(--hs-text-2)' }}>
-              Creates a temporary probe issue + unverified wave, attempts Done transition as you, checks for validator
-              enforcement, and deletes all probe artifacts.
-            </p>
-            <div>
-              <button
-                type="button"
-                class="hs-btn hs-btn-primary"
-                disabled={busy}
-                onClick={() => void onVerifyValidatorLive()}
-                data-testid="btn-verify-validator-live"
-              >
-                {busy ? 'Probing…' : 'Verify validator live'}
-              </button>
-            </div>
-
-            {validatorProbe && (
-              <div
-                class={`hs-portal-banner ${
-                  validatorProbe.status === 'ATTACHED' ? 'hs-portal-banner-ok' : 'hs-portal-banner-warn'
-                }`}
-                role="status"
-                data-testid="validator-probe-result"
-              >
-                <strong>
-                  STATUS: {validatorProbe.status} (HTTP {validatorProbe.transitionHttpStatus ?? '—'})
-                </strong>
-                <span>{validatorProbe.detail}</span>
-                <span class="hs-meta">
-                  Probe cleanup: {validatorProbe.cleanupOk ? 'CLEAN ✓' : `FAILED (${validatorProbe.cleanupError})`}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button type="button" class="hs-btn" onClick={() => goToStep(4)}>
-              ← Step 4
-            </button>
-            <button type="button" class="hs-btn" onClick={() => goToStep(6)}>
-              Next: Seed &amp; Health →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* STEP 6: CAPABILITY PROBE, DEMO SEEDER, CLEANUP, INTEGRITY & ABOUT */}
-      {step === 6 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }} data-testid="admin-step-6">
-          <div class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title" style={{ margin: 0 }}>
-              STEP 6 · CAPABILITIES, DEMO HALL SEEDER &amp; CLEANUP
-            </h2>
-
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-              <button
-                type="button"
-                class="hs-btn"
-                disabled={busy}
-                onClick={() => void onProbeCapabilities()}
-                data-testid="btn-probe-capabilities"
-              >
-                Probe Capabilities
-              </button>
-              <label for="hs-seed-input" class="hs-meta">
-                SEED
-              </label>
-              <input
-                id="hs-seed-input"
-                type="text"
-                class="hs-input"
-                style={{ width: '96px' }}
-                value={seedVal}
-                onInput={(e) => setSeedVal((e.currentTarget as HTMLInputElement).value)}
-              />
-              <select
-                aria-label="Seed profile size"
-                class="hs-input"
-                value={seedProfile}
-                onChange={(e) => setSeedProfile((e.currentTarget as HTMLSelectElement).value as 'S' | 'L')}
-              >
-                <option value="S">Profile S (2,048 GPUs)</option>
-                <option value="L">Profile L (16,384 GPUs)</option>
-              </select>
-              <button
-                type="button"
-                class="hs-btn hs-btn-primary"
-                disabled={busy}
-                onClick={() => void onSeedDemo()}
-                data-testid="btn-seed-demo"
-              >
-                Seed demo hall (2,048 GPUs)
-              </button>
-              <button
-                type="button"
-                class="hs-btn hs-btn-danger"
-                disabled={busy}
-                onClick={() => void onCleanupDemo()}
-                data-testid="btn-cleanup-demo"
-              >
-                Cleanup demo
-              </button>
-            </div>
-
-            {capProbe && (
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }} data-testid="cap-probe-chips">
-                <span class={`hs-chip ${capProbe.jsmAvailable ? 'hs-chip-ok' : 'hs-chip-warn'}`}>
-                  JSM: {capProbe.jsmAvailable ? 'AVAILABLE' : 'ABSENT'}
-                </span>
-                <span class={`hs-chip ${capProbe.assetsAvailable ? 'hs-chip-ok' : ''}`}>
-                  ASSETS: {capProbe.assetsAvailable ? 'AVAILABLE' : 'OPTIONAL'}
-                </span>
-                <span class={`hs-chip ${capProbe.llmAvailable ? 'hs-chip-ok' : ''}`}>
-                  LLM: {capProbe.llmAvailable ? capProbe.llmModel : 'TEMPLATE FALLBACK'}
-                </span>
-              </div>
-            )}
-
-            {activeJob && (
-              <div class="hs-portal-section" data-testid="seed-job-progress">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span class="hs-mono" style={{ fontSize: '11px' }}>
-                    {activeJob.job_type} ({activeJob.job_id.slice(0, 10)}) · {activeJob.status}
-                  </span>
-                  <span class="hs-mono" style={{ fontSize: '11px' }}>
-                    {Math.round(activeJob.progress_ppm / 10_000)}%
-                  </span>
-                </div>
-                <progress max={1_000_000} value={activeJob.progress_ppm} style={{ width: '100%', height: '8px' }} />
-                {activeJob.last_error && (
-                  <span class="hs-meta" style={{ color: 'var(--hs-fault)' }}>
-                    {activeJob.last_error}
-                  </span>
-                )}
-              </div>
-            )}
-
-            {cleanupReport && (
-              <div class="hs-portal-banner hs-portal-banner-ok" role="status" data-testid="cleanup-report">
-                {cleanupReport}
-              </div>
-            )}
-          </div>
-
-          {/* INTEGRITY FINDINGS & MAINTENANCE */}
-          <div class="hs-section">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <h3 class="hs-section-title" style={{ margin: 0 }}>
-                INTEGRITY FINDINGS &amp; DETECTIVE SWEEP ({setup?.openIntegrityFindings.length ?? 0} OPEN)
-              </h3>
-              <div style={{ display: 'flex', gap: '6px' }}>
+          {/* STEP 3 */}
+          {step === 3 && (
+            <div class="hs-section" data-testid="admin-step-3">
+              <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title">
+                Signing keys
+              </h2>
+              <div class="hs-row-wrap">
+                <button
+                  type="button"
+                  class="hs-btn hs-btn-primary"
+                  disabled={busy}
+                  onClick={() => void onRotateHmac()}
+                  data-testid="btn-rotate-hmac"
+                >
+                  Rotate HMAC secret
+                </button>
                 <button
                   type="button"
                   class="hs-btn"
                   disabled={busy}
-                  onClick={() =>
-                    void (async () => {
-                      setBusy(true);
-                      try {
-                        await invokeResolver('runDetectiveNow', { fullSweep: false });
-                        setStatusMsg('Detective integrity sweep completed.');
-                        await loadSetup();
-                      } catch (err) {
-                        setErrorMsg(err instanceof Error ? err.message : String(err));
-                      } finally {
-                        setBusy(false);
-                      }
-                    })()
-                  }
+                  onClick={() => void onRotateSigningKey('CUSTODY')}
+                  data-testid="btn-rotate-custody-key"
                 >
-                  Run Detective Now
+                  {(setup?.publicKeys?.custody.length ?? 0) === 0
+                    ? 'Create custody Ed25519 key'
+                    : 'Rotate custody Ed25519 key'}
                 </button>
-                {cages[0] && (
-                  <button
-                    type="button"
-                    class="hs-btn"
-                    disabled={busy}
-                    onClick={() =>
-                      void (async () => {
-                        setBusy(true);
-                        try {
-                          await invokeResolver('createEpochSeal', { cageId: cages[0]!.cageId });
-                          setStatusMsg(`Created Ed25519 epoch seal for cage ${cages[0]!.cageId}.`);
-                        } catch (err) {
-                          setErrorMsg(err instanceof Error ? err.message : String(err));
-                        } finally {
-                          setBusy(false);
-                        }
-                      })()
-                    }
-                  >
-                    Create Epoch Seal ({cages[0].cageId})
-                  </button>
-                )}
+                <button
+                  type="button"
+                  class="hs-btn"
+                  disabled={busy}
+                  onClick={() => void onRotateSigningKey('BRIDGE')}
+                  data-testid="btn-rotate-bridge-key"
+                >
+                  {(setup?.publicKeys?.bridge.length ?? 0) === 0
+                    ? 'Create bridge Ed25519 key'
+                    : 'Rotate bridge Ed25519 key'}
+                </button>
+              </div>
+
+              <div class="hs-grid-2">
+                <div class="hs-col-tight">
+                  <div class="hs-label">Custody Ed25519 keys ({setup?.publicKeys?.custody.length ?? 0})</div>
+                  {(setup?.publicKeys?.custody ?? []).map((k) => (
+                    <div key={k.key_id} class="hs-row-between">
+                      <span class="hs-id">
+                        {k.key_id} {k.retired_at > 0 ? '(retired)' : '(active)'}
+                      </span>
+                      <CopyButton value={k.public_key_b64} label="Copy public key" compact />
+                    </div>
+                  ))}
+                </div>
+                <div class="hs-col-tight">
+                  <div class="hs-label">Bridge Ed25519 keys ({setup?.publicKeys?.bridge.length ?? 0})</div>
+                  {(setup?.publicKeys?.bridge ?? []).map((k) => (
+                    <div key={k.key_id} class="hs-row-between">
+                      <span class="hs-id">
+                        {k.key_id} {k.retired_at > 0 ? '(retired)' : '(active)'}
+                      </span>
+                      <CopyButton value={k.public_key_b64} label="Copy public key" compact />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div class="hs-row">
+                <button type="button" class="hs-btn hs-btn-quiet" onClick={() => goToStep(2)}>
+                  Back
+                </button>
+                <button type="button" class="hs-btn" onClick={() => goToStep(4)}>
+                  Next: Webtriggers and CLI
+                </button>
               </div>
             </div>
+          )}
 
-            {setup && setup.openIntegrityFindings.length > 0 && (
-              <table class="hs-table" style={{ marginTop: '8px' }}>
-                <thead>
-                  <tr>
-                    <th scope="col">Kind</th>
-                    <th scope="col">Subject</th>
-                    <th scope="col">Severity</th>
-                    <th scope="col">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {setup.openIntegrityFindings.map((f) => (
-                    <tr key={f.finding_id}>
-                      <td class="hs-mono">{f.kind}</td>
-                      <td class="hs-mono">{f.subject_ref}</td>
-                      <td>
-                        <span class="hs-chip hs-chip-fault">{f.severity}</span>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          class="hs-btn"
-                          disabled={busy}
-                          onClick={() =>
-                            void (async () => {
-                              setBusy(true);
-                              try {
-                                await invokeResolver('resolveIntegrityFinding', { findingId: f.finding_id });
-                                setStatusMsg(`Resolved finding ${f.finding_id.slice(0, 10)}.`);
-                                await loadSetup();
-                              } catch (err) {
-                                setErrorMsg(err instanceof Error ? err.message : String(err));
-                              } finally {
-                                setBusy(false);
-                              }
-                            })()
-                          }
-                        >
-                          Resolve
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {/* STEP 4 */}
+          {step === 4 && (
+            <div class="hs-section" data-testid="admin-step-4">
+              <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title">
+                Webtriggers and CLI
+              </h2>
+              <dl class="hs-explain-kv">
+                <dt>Telemetry ingest webtrigger</dt>
+                <dd>
+                  {setup?.webtriggerUrls.telemetryIngest ? (
+                    <CopyButton value={setup.webtriggerUrls.telemetryIngest} label="Copy ingest URL" compact />
+                  ) : (
+                    'Not provisioned yet'
+                  )}
+                </dd>
+                <dt>NetBox ACK webtrigger</dt>
+                <dd>
+                  {setup?.webtriggerUrls.netboxAck ? (
+                    <CopyButton value={setup.webtriggerUrls.netboxAck} label="Copy ACK URL" compact />
+                  ) : (
+                    'Not provisioned yet'
+                  )}
+                </dd>
+              </dl>
+
+              <div class="hs-row-between">
+                <span class="hs-label">netbox-sync-agent config snippet</span>
+                <CopyButton value={runnerConfigSnippet} label="Copy runner config" />
+              </div>
+              <pre class="hs-code-block">{runnerConfigSnippet}</pre>
+
+              <div class="hs-row">
+                <button type="button" class="hs-btn hs-btn-quiet" onClick={() => goToStep(3)}>
+                  Back
+                </button>
+                <button type="button" class="hs-btn" onClick={() => goToStep(5)}>
+                  Next: Workflow validator
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 5 */}
+          {step === 5 && (
+            <div class="hs-section" data-testid="admin-step-5">
+              <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title">
+                Workflow validator
+              </h2>
+              <p class="hs-label hs-m-0">
+                HOTSWAP-THERMAL requests zero <code class="hs-id">manage:jira-configuration</code> scope. Attach the{' '}
+                <strong>HOTSWAP Verified Swap Gate</strong> workflow validator to the Done/Resolve transition in{' '}
+                <a
+                  href={`/jira/settings/projects/${encodeURIComponent(opsKey || 'ITO')}/workflows`}
+                  target="_top"
+                  data-testid="workflow-editor-link"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void openHostPath(`/jira/settings/projects/${encodeURIComponent(opsKey || 'ITO')}/workflows`);
+                  }}
+                >
+                  Jira project settings → Workflows ({opsKey || 'ITO'})
+                </a>
+                .
+              </p>
+
+              <div class="hs-col-tight" data-testid="validator-heartbeat-panel">
+                <span class="hs-label">Passive heartbeat</span>
+                <span class={`hs-id ${heartbeat?.at ? 'hs-text-ok' : 'hs-text-warn'}`}>
+                  {heartbeat?.at && heartbeat.issueKey
+                    ? `Invoked ${formatMinutesAgo(heartbeat.at)} on ${heartbeat.issueKey} ✓`
+                    : 'Not invoked yet'}
+                </span>
+              </div>
+
+              <div class="hs-col-tight" data-testid="validator-live-probe-panel">
+                <span class="hs-label">Live attachment probe</span>
+                <p class="hs-note hs-m-0">
+                  Creates a temporary probe issue and unverified wave, attempts Done transition as you, checks for
+                  validator enforcement, and deletes all probe artifacts.
+                </p>
+                <div>
+                  <button
+                    type="button"
+                    class="hs-btn hs-btn-primary"
+                    disabled={busy}
+                    onClick={() => void onVerifyValidatorLive()}
+                    data-testid="btn-verify-validator-live"
+                  >
+                    {busy ? 'Probing…' : 'Verify validator live'}
+                  </button>
+                </div>
+                {validatorProbe && (
+                  <div
+                    class={`hs-portal-banner ${
+                      validatorProbe.status === 'ATTACHED' ? 'hs-portal-banner-ok' : 'hs-portal-banner-warn'
+                    }`}
+                    role="status"
+                    data-testid="validator-probe-result"
+                  >
+                    <strong>
+                      Status: {validatorProbe.status} (HTTP {validatorProbe.transitionHttpStatus ?? '—'})
+                    </strong>
+                    <span>{validatorProbe.detail}</span>
+                    <span class="hs-note">
+                      Cleanup: {validatorProbe.cleanupOk ? 'clean ✓' : `failed (${validatorProbe.cleanupError})`}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div class="hs-row">
+                <button type="button" class="hs-btn hs-btn-quiet" onClick={() => goToStep(4)}>
+                  Back
+                </button>
+                <button type="button" class="hs-btn" onClick={() => goToStep(6)}>
+                  Next: Capabilities and demo data
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 6 */}
+          {step === 6 && (
+            <div class="hs-section" data-testid="admin-step-6">
+              <h2 ref={stepHeadingRef} tabIndex={-1} class="hs-section-title">
+                Capabilities, demo data and cleanup
+              </h2>
+              <div class="hs-row-wrap">
+                <button
+                  type="button"
+                  class="hs-btn"
+                  disabled={busy}
+                  onClick={() => void onProbeCapabilities()}
+                  data-testid="btn-probe-capabilities"
+                >
+                  Check capabilities
+                </button>
+                <label for="hs-seed-input" class="hs-label">
+                  Seed
+                </label>
+                <input
+                  id="hs-seed-input"
+                  type="text"
+                  class="hs-input hs-id"
+                  size={10}
+                  value={seedVal}
+                  onInput={(e) => setSeedVal((e.currentTarget as HTMLInputElement).value)}
+                />
+                <select
+                  aria-label="Seed profile size"
+                  class="hs-select"
+                  value={seedProfile}
+                  onChange={(e) => setSeedProfile((e.currentTarget as HTMLSelectElement).value as 'S' | 'L')}
+                >
+                  <option value="S">Profile S (2,048 GPUs)</option>
+                  <option value="L">Profile L (16,384 GPUs)</option>
+                </select>
+                <button
+                  type="button"
+                  class="hs-btn hs-btn-primary"
+                  disabled={busy}
+                  onClick={() => void onSeedDemo()}
+                  data-testid="btn-seed-demo"
+                >
+                  Set up demo hall
+                </button>
+                <button
+                  type="button"
+                  class="hs-btn hs-btn-danger"
+                  disabled={busy}
+                  onClick={() => void onCleanupDemo()}
+                  data-testid="btn-cleanup-demo"
+                >
+                  Clean up demo
+                </button>
+              </div>
+
+              {capProbe && (
+                <div class="hs-row-wrap" data-testid="cap-probe-chips">
+                  <span class={`hs-chip ${capProbe.jsmAvailable ? 'hs-chip-ok' : 'hs-chip-warn'}`}>
+                    JSM: {capProbe.jsmAvailable ? 'available' : 'absent'}
+                  </span>
+                  <span class={`hs-chip ${capProbe.assetsAvailable ? 'hs-chip-ok' : ''}`}>
+                    Assets: {capProbe.assetsAvailable ? 'available' : 'optional'}
+                  </span>
+                  <span class={`hs-chip ${capProbe.llmAvailable ? 'hs-chip-ok' : ''}`}>
+                    LLM: {capProbe.llmAvailable ? capProbe.llmModel : 'template fallback'}
+                  </span>
+                </div>
+              )}
+
+              <div class="hs-row">
+                <button type="button" class="hs-btn hs-btn-quiet" onClick={() => goToStep(5)}>
+                  Back
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </details>
+
+      {/* INTEGRITY SWEEP DISCLOSURE */}
+      <details class="hs-disclosure hs-rule-top">
+        <summary>Integrity sweep ({setup?.openIntegrityFindings.length ?? 0} open findings)</summary>
+        <div class="hs-col hs-mt-3">
+          <div class="hs-row-wrap">
+            <button
+              type="button"
+              class="hs-btn"
+              disabled={busy}
+              onClick={() =>
+                void (async () => {
+                  setBusy(true);
+                  try {
+                    await invokeResolver('runDetectiveNow', { fullSweep: false });
+                    setStatusMsg('Integrity sweep completed.');
+                    await loadSetup();
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                })()
+              }
+            >
+              Run integrity sweep
+            </button>
+            {cages[0] && (
+              <button
+                type="button"
+                class="hs-btn"
+                disabled={busy}
+                onClick={() =>
+                  void (async () => {
+                    setBusy(true);
+                    try {
+                      await invokeResolver('createEpochSeal', { cageId: cages[0]!.cageId });
+                      setStatusMsg(`Sealed custody epoch for ${cages[0]!.cageId}.`);
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  })()
+                }
+              >
+                Seal custody epoch ({cages[0].cageId})
+              </button>
             )}
           </div>
 
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button type="button" class="hs-btn" onClick={() => goToStep(5)}>
-              ← Step 5
-            </button>
-          </div>
+          {setup && setup.openIntegrityFindings.length > 0 && (
+            <table class="hs-table hs-table-dense">
+              <thead>
+                <tr>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Subject</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {setup.openIntegrityFindings.map((f) => (
+                  <tr key={f.finding_id}>
+                    <td class="hs-id">{f.kind}</td>
+                    <td class="hs-id">{f.subject_ref}</td>
+                    <td>
+                      <span class="hs-chip hs-chip-fault">{f.severity}</span>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        class="hs-btn hs-btn-sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void (async () => {
+                            setBusy(true);
+                            try {
+                              await invokeResolver('resolveIntegrityFinding', { findingId: f.finding_id });
+                              setStatusMsg(`Resolved finding ${f.finding_id.slice(0, 10)}.`);
+                              await loadSetup();
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusy(false);
+                            }
+                          })()
+                        }
+                      >
+                        Resolve
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
-      )}
+      </details>
 
       {/* REQUIRED ABOUT SECTION (`05` §6.12: "Complementing Jira Assets") */}
-      <div class="hs-section" data-testid="admin-about-section">
-        <h2 class="hs-section-title">ABOUT · COMPLEMENTING JIRA ASSETS</h2>
-        <p style={{ margin: 0, fontSize: '12px', color: 'var(--hs-text-2)' }}>
-          HOTSWAP-THERMAL operates strictly as a zero-egress Forge execution layer Complementing Jira Assets:
-          it adds deterministic XID/DCGM fault triage, certified min-cost flow spares planning, Ed25519 custody
-          chaining, and bidirectional NetBox reconciliation while optionally linking to existing Jira Assets objects.
+      <section class="hs-section" data-testid="admin-about-section">
+        <h2 class="hs-section-title">About</h2>
+        <p class="hs-label hs-m-0">
+          Complementing Jira Assets. HOTSWAP-THERMAL runs on Atlassian with zero egress. It adds XID and DCGM fault
+          triage, certified min-cost-flow spare planning, Ed25519 custody chaining, and two-way NetBox reconciliation,
+          and can link to existing Jira Assets objects.
         </p>
-      </div>
+      </section>
     </main>
   );
 }

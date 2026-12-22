@@ -3,7 +3,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 /**
- * UI Dist & Drawing-Set Art-Direction CSP Gate (`05_UI_UX_REALTIME_DEMO.md` §6.0 UI-D1 & UI-D8).
+ * UI Dist & "Drawing Set v2: Carbon Sheet" Art-Direction / CSP Gate
+ * (`05_UI_UX_REALTIME_DEMO.md` v2.2 §6.0 UI-D1, UI-D3, UI-D4, UI-D6, UI-D8).
  *
  * Enforces strictly across `static/**`:
  * 1. Forge Custom UI strict CSP (`manifest.yml` has zero `unsafe-inline` / `unsafe-eval`):
@@ -11,9 +12,12 @@ import zlib from 'node:zlib';
  *    - Zero inline `<script>` bodies; all `<script src>` / `<link href>` must use relative `./` paths
  *    - Zero `eval(`, `new Function(`, or `blob:` URLs in dist JS/HTML
  *    - Zero `https?://` external URLs (outside license comments & W3C XML/SVG namespaces)
- * 2. "Drawing Set" Art Direction (`UI-D1`):
- *    - Zero `backdrop-filter`, `box-shadow`, `linear-gradient`, `radial-gradient`, `conic-gradient`, `text-shadow` in CSS
+ * 2. "Carbon Sheet" Art Direction & Motion Grammar (`UI-D1`, `UI-D3`, `UI-D4`, `UI-D6`):
+ *    - Zero `backdrop-filter`, `box-shadow`, `linear-gradient`, `radial-gradient`, `conic-gradient`, `text-shadow`
+ *    - Zero `text-transform: uppercase` (`UI-D3` sentence case everywhere)
+ *    - Zero `infinite` CSS animations (`UI-D6` 0 idle motion)
  *    - Zero `data:font/` or `data:application/` embedded font URIs in CSS
+ *    - Strict `--hs-optimal` selector allowlist (`UI-D4`: cyan appears ONLY on certified elements)
  * 3. Gzip Bundle Budgets (`UI-D8`):
  *    - `rack-wall/dist` initial global JS <= 180 KiB gzipped
  *    - `rack-wall/dist` `issue-panel` / `issuePanel` chunk <= 60 KiB gzipped
@@ -35,7 +39,21 @@ const BANNED_CSS_RULES: ReadonlyArray<{ label: string; re: RegExp }> = [
   { label: 'radial-gradient', re: /\bradial-gradient\s*\(/i },
   { label: 'conic-gradient', re: /\bconic-gradient\s*\(/i },
   { label: 'text-shadow', re: /\btext-shadow\s*:/i },
+  { label: 'text-transform: uppercase', re: /\btext-transform\s*:\s*uppercase\b/i },
+  { label: 'infinite animation', re: /\banimation(?:-iteration-count)?\s*:[^;{}]*\binfinite\b/i },
+  { label: 'vh viewport unit (forbidden in auto-sized iframes)', re: /\b\d+(?:\.\d+)?[dsl]?vh\b/i },
   { label: 'data:font/application URI', re: /url\s*\(\s*['"]?data:(?:font|application)\//i },
+];
+
+/** Selectors permitted to reference `var(--hs-optimal)` (`UI-D4` certified-only allowlist). */
+const OPTIMAL_CYAN_SELECTOR_ALLOWLIST = [
+  /^\.hs-cert-/,
+  /^\.hs-btn-cert\b/,
+  /^\.hs-chip-opt\b/,
+  /^\.hs-arrow-opt/,
+  /^\.hs-seal-/,
+  /^\.hs-hist-fill\b/,
+  /\[data-hs-theme=['"]?light['"]?\]\s+\.hs-(?:chip-opt|cert-|btn-cert)/,
 ];
 
 const ALLOWED_NON_NETWORK_URL_PREFIXES = [
@@ -59,7 +77,6 @@ function stripBlockComments(text: string): string {
 function findDisallowedUrls(text: string, allowDocsInSdkJs = false): string[] {
   const cleaned = stripBlockComments(text);
   const hits: string[] = [];
-  // Require a real hostname character (not `${...}` template syntax inside @forge/bridge URL normalizer)
   const re = /https?:\/\/[a-z0-9][^\s'"`<>()\\,;]+/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(cleaned)) !== null) {
@@ -84,6 +101,34 @@ function walkFiles(dir: string, out: string[]): void {
     if (entry.isDirectory()) walkFiles(full, out);
     else out.push(full);
   }
+}
+
+/** Verifies every CSS rule referencing `var(--hs-optimal)` or raw certified cyan hex belongs strictly to the allowlist (`UI-D4`). */
+function lintOptimalCyanAllowlist(cleanedCss: string, relFile: string): string[] {
+  const violations: string[] = [];
+  const blockRe = /([^{}@]+)\{([^{}]*)\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(cleanedCss)) !== null) {
+    const selectorRaw = (m[1] ?? '').trim();
+    const body = m[2] ?? '';
+    const usesVar = /var\(\s*--hs-optimal\s*\)/.test(body);
+    const usesRawHex = /#(?:56d4f5|0a6a92)\b/i.test(body);
+    if (!usesVar && !usesRawHex) continue;
+    const selectors = selectorRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const sel of selectors) {
+      if (usesRawHex && !usesVar && (/^:root\b/.test(sel) || /^\[data-hs-theme/.test(sel))) continue;
+      const ok = OPTIMAL_CYAN_SELECTOR_ALLOWLIST.some((re) => re.test(sel));
+      if (!ok) {
+        violations.push(
+          `${relFile}: selector "${sel}" uses ${usesVar ? 'var(--hs-optimal)' : 'certified cyan hex'} outside the UI-D4 certified-only allowlist`,
+        );
+      }
+    }
+  }
+  return violations;
 }
 
 export function lintHtmlContent(html: string, relFile: string): string[] {
@@ -131,9 +176,10 @@ export function lintCssContent(css: string, relFile: string): string[] {
   const cleaned = stripBlockComments(css);
   for (const rule of BANNED_CSS_RULES) {
     if (rule.re.test(cleaned)) {
-      violations.push(`${relFile}: forbidden CSS "${rule.label}" (UI-D1 Drawing Set / UI-D8 CSP)`);
+      violations.push(`${relFile}: forbidden CSS "${rule.label}" (UI-D1/D3/D6 Carbon Sheet / UI-D8 CSP)`);
     }
   }
+  violations.push(...lintOptimalCyanAllowlist(cleaned, relFile));
   for (const url of findDisallowedUrls(css, false)) {
     violations.push(`${relFile}: disallowed external URL "${url}"`);
   }
@@ -149,7 +195,6 @@ export function lintDistJsContent(js: string, relFile: string): string[] {
   if (/\bnew\s+Function\s*\(/.test(cleaned)) {
     violations.push(`${relFile}: new Function() is forbidden under strict Forge CSP (UI-D8)`);
   }
-  // Match string-literal `blob:` URIs (avoids false positive on JS object property `{ blob: g }` inside @forge/bridge)
   if (/['"`]blob:/i.test(cleaned)) {
     violations.push(`${relFile}: blob: URI is forbidden under strict Forge CSP (UI-D8)`);
   }
@@ -188,7 +233,7 @@ export function auditUiDist(repoRoot: string): UiDistAuditResult {
     }
   }
 
-  // 1. Scan all static CSS files (source + dist) for UI-D1 Art Direction & CSP compliance
+  // 1. Scan all static CSS files (source + dist) for Carbon Sheet Art Direction & CSP compliance
   const allStaticFiles: string[] = [];
   walkFiles(path.join(repoRoot, 'static'), allStaticFiles);
   for (const f of allStaticFiles) {
@@ -239,7 +284,6 @@ export function auditUiDist(repoRoot: string): UiDistAuditResult {
           base.includes('rolldown-runtime') ||
           base.includes('iframe-resizer')
         ) {
-          // Shared bootstrap + @forge/bridge iframe-resizer loaded by both globalPage and issuePanel (accounted honestly in BOTH budgets!)
           rackWallGlobalGzipBytes += gzBytes;
           rackWallIssuePanelGzipBytes += gzBytes;
         } else if (
@@ -285,7 +329,7 @@ export function auditUiDist(repoRoot: string): UiDistAuditResult {
   };
 }
 
-if (process.argv[1] && path.basename(process.argv[1]).startsWith('check-ui-dist')) {
+if (process.argv[1] && path.basename(process.argv[1]).startsWith('copy-lint') === false && path.basename(process.argv[1]).startsWith('check-ui-dist')) {
   const res = auditUiDist(process.cwd());
   if (!res.ok) {
     for (const v of res.violations) console.error(`[check-ui-dist] FAIL: ${v}`);
@@ -293,6 +337,6 @@ if (process.argv[1] && path.basename(process.argv[1]).startsWith('check-ui-dist'
   }
   const kb = (n: number) => `${(n / 1024).toFixed(1)} KiB`;
   console.log(
-    `[check-ui-dist] PASS: ${res.filesChecked} UI files verified (0 CSP/Drawing-Set violations; global=${kb(res.budgets.rackWallGlobalGzipBytes)}, issuePanel=${kb(res.budgets.rackWallIssuePanelGzipBytes)}, portal=${kb(res.budgets.portalTotalGzipBytes)}, worker=${kb(res.budgets.maxWorkerGzipBytes)}).`,
+    `[check-ui-dist] PASS: ${res.filesChecked} UI files verified (0 CSP/Carbon-Sheet violations; global=${kb(res.budgets.rackWallGlobalGzipBytes)}, issuePanel=${kb(res.budgets.rackWallIssuePanelGzipBytes)}, portal=${kb(res.budgets.portalTotalGzipBytes)}, worker=${kb(res.budgets.maxWorkerGzipBytes)}).`,
   );
 }

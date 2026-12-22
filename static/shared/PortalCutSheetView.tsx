@@ -1,14 +1,14 @@
 /**
- * Shared Mobile-First Remote-Hands Cut-Sheet Component (`05_UI_UX_REALTIME_DEMO.md` §6.9, `T-UX-30..36`, `T-PORTAL-01..12`).
+ * Shared Mobile-First Remote-Hands Cut-Sheet Component (`05` v2.2 §6.9, UI-D4 light CVD rule, `T-UX-30..36`).
  *
  * Used identically by:
  * 1. Free JSM Portal (`portal-ui` -> `portal-resolver`, channel = `PORTAL`)
- * 2. In-App Remote-Hands Simulator inside `WavesTab` (`main-resolver.simulatePortalScan`, channel = `NOC_SIMULATED`,
- *    displaying the mandatory `"Simulated (NOC)"` banner!)
+ * 2. In-App Remote-Hands Simulator inside `WavesTab` (`main-resolver.simulatePortalScan`, channel = `NOC_SIMULATED`)
  *
- * Strictly mobile-first: >= 320 px column-safe, ZERO `vh` units, >= 44 px touch targets,
- * explicit `"Tap to scan"` target (iOS blocks programmatic autofocus keyboard open),
- * `font-size: 16px` inputs (prevents iOS Safari zoom), and in-session retry queue (`clientRequestId`, 5 tries).
+ * Light CVD rule (`05` §6.9 item 6):
+ * - Fault/mismatch/DOA cards use solid `--hs-fault` fill + white ink + `×` glyph + explicit title.
+ * - Awaiting power-on / Held-for-NOC cards use outlined `--hs-warn` surface + `!` glyph + distinct title.
+ * Zero JSX `style={{}}` props, zero `vh` units, >= 44 px touch targets.
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { CoolingClass, ScanState } from '../../src/contracts/enums';
@@ -20,7 +20,6 @@ import { GuillocheSeal } from './GuillocheSeal';
 
 const PORTAL_SERIAL_RE = /^[A-Z0-9][A-Z0-9_-]{2,63}$/;
 
-/** Zero-dep mirror of `src/core/smiParser.normalizeSerial` (§4.1.2) so `portal-ui` avoids pulling `zod`. */
 export function normalizePortalSerial(raw: string): string | undefined {
   let s = raw.trim().toUpperCase();
   for (let pass = 0; pass < 2; pass++) {
@@ -91,9 +90,7 @@ export interface PortalCutSheetActions {
 export interface PortalCutSheetViewProps {
   sheet: PortalCutSheetData;
   actions: PortalCutSheetActions;
-  /** True when rendered inside Global Page Waves tab using `simulatePortalScan` (`NOC_SIMULATED`) */
   simulatedNoc?: boolean;
-  /** Override base retry delay in ms (for fast deterministic Vitest retry-queue tests) */
   retryBaseDelayMs?: number;
 }
 
@@ -192,7 +189,6 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
   const [retryingAttempt, setRetryingAttempt] = useState<number | null>(null);
   const [outcome, setOutcome] = useState<CardOutcomeState | null>(() => deriveOutcomeFromAssignment(assignment));
 
-  // Sync derived server status on refresh so stale banners never persist across NOC approvals/confirmations (B6)
   useEffect(() => {
     setOutcome((prev) => {
       if (assignment.scanState === 'VERIFIED') {
@@ -305,7 +301,7 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
       if (res.verified) {
         setOutcome({
           kind: 'VERIFIED',
-          message: res.waveVerified ? 'Verified — entire swap wave is now VERIFIED.' : 'Power-on confirmed — VERIFIED.',
+          message: res.waveVerified ? 'Verified — entire swap wave is now verified.' : 'Power-on confirmed — verified.',
         });
       }
       await actions.onRefresh();
@@ -341,7 +337,7 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
       setOutcome({
         kind: 'DOA_LOGGED',
         message: res.bayQuarantined
-          ? `DOA recorded (${res.rmaId?.slice(0, 10) ?? 'RMA'}) — bay QUARANTINED after repeat DOA.`
+          ? `DOA recorded (${res.rmaId?.slice(0, 10) ?? 'RMA'}) — bay quarantined after repeat DOA.`
           : `DOA pull recorded (${res.rmaId?.slice(0, 10) ?? 'RMA'}). Certified retry plan ready${res.retryPlan?.serial ? ` (spare …${res.retryPlan.serial.slice(-5)})` : ''}.`,
       });
       await actions.onRefresh();
@@ -406,25 +402,31 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
       data-testid={`portal-card-${assignment.slotPath}`}
       data-scan-state={isVerified ? 'VERIFIED' : isPendingPowerOn ? 'INSTALLED_SCANNED' : assignment.scanState}
     >
-      {/* Breadcrumb & Status */}
       <div class="hs-portal-card-head">
-        <div>
-          <div class="hs-meta">{formatSlotBreadcrumb(assignment.slotPath)}</div>
-          <div class="hs-mono" style={{ fontSize: '13px', fontWeight: 600, color: 'var(--hs-optimal)' }}>
-            {assignment.slotPath} · ATTEMPT #{assignment.attempt}
+        <div class="hs-col-tight">
+          <div class="hs-label">{formatSlotBreadcrumb(assignment.slotPath)}</div>
+          <div class="hs-id">
+            {assignment.slotPath} · Attempt #{assignment.attempt}
           </div>
         </div>
         <span
           class={`hs-chip ${
-            isVerified ? 'hs-chip-ok' : isPendingPowerOn || isHeldForNoc ? 'hs-chip-warn' : ''
+            isVerified
+              ? 'hs-chip-ok'
+              : isTerminalDoa || isExceptionBlocked
+                ? 'hs-chip-fault'
+                : isPendingPowerOn || isHeldForNoc
+                  ? 'hs-chip-warn'
+                  : ''
           }`}
         >
-          {isVerified && <StateGlyphSvg kind="VERIFIED_CHECK" size={11} color="var(--hs-verified)" />}
-          {isVerified ? 'VERIFIED' : isHeldForNoc ? 'HELD_FOR_NOC' : assignment.scanState}
+          {isVerified && <StateGlyphSvg kind="VERIFIED_CHECK" size={11} color="currentColor" />}
+          {(isPendingPowerOn || isHeldForNoc) && <StateGlyphSvg kind="WARN_BANG" size={11} color="currentColor" />}
+          {(isTerminalDoa || isExceptionBlocked) && <StateGlyphSvg kind="FAULT_X" size={11} color="currentColor" />}
+          {isVerified ? 'Verified' : isHeldForNoc ? 'Held for NOC' : assignment.scanState}
         </span>
       </div>
 
-      {/* Shared Isometric Schematic 8-GPU Chassis Cutaway (`UI-D5`) */}
       <ChassisCutaway
         chassisType={assignment.chassisType || 'HGX-H100-8GPU'}
         coolingClass={(isLiquid ? 'LIQUID_CDU' : 'AIR') as CoolingClass}
@@ -436,33 +438,46 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
 
       {retryingAttempt !== null && (
         <div class="hs-chip hs-chip-warn" role="status" data-testid="portal-retrying-chip">
+          <StateGlyphSvg kind="WARN_BANG" size={11} color="currentColor" />
           Retrying… (attempt {retryingAttempt}/5)
         </div>
       )}
 
-      {/* Outcome banners */}
       {isVerified && (
         <div class="hs-portal-banner hs-portal-banner-ok" role="status" data-testid="portal-verified-card">
-          <StateGlyphSvg kind="VERIFIED_CHECK" size={14} color="var(--hs-verified)" />{' '}
-          <span>{outcome?.message ?? 'VERIFIED'}</span>
+          <div class="hs-row">
+            <StateGlyphSvg kind="VERIFIED_CHECK" size={14} color="currentColor" />
+            <strong>Swap verified</strong>
+          </div>
+          <span>{outcome?.message ?? 'Verified'}</span>
         </div>
       )}
 
       {isHeldForNoc && !isVerified && (
         <div class="hs-portal-banner hs-portal-banner-warn" role="status" data-testid="portal-held-banner">
-          <StateGlyphSvg kind="WARN_BANG" size={14} color="var(--hs-warn)" />{' '}
-          <span>Held for NOC approval — cross-cage spare</span>
+          <div class="hs-row">
+            <StateGlyphSvg kind="WARN_BANG" size={14} color="currentColor" />
+            <strong>Held for NOC approval — cross-cage spare</strong>
+          </div>
         </div>
       )}
 
       {isTerminalDoa && (
-        <div class="hs-portal-banner hs-portal-banner-warn" role="status" data-testid="portal-doa-logged">
+        <div class="hs-portal-banner hs-portal-banner-fault" role="status" data-testid="portal-doa-logged">
+          <div class="hs-row">
+            <StateGlyphSvg kind="FAULT_X" size={14} color="currentColor" />
+            <strong>Failed power-on (DOA)</strong>
+          </div>
           <span>{outcome?.message ?? 'DOA recorded — awaiting certified retry spare.'}</span>
         </div>
       )}
 
       {isExceptionBlocked && outcome?.kind !== 'MISMATCH' && (
         <div class="hs-portal-banner hs-portal-banner-fault" role="status" data-testid="portal-exception-banner">
+          <div class="hs-row">
+            <StateGlyphSvg kind="FAULT_X" size={14} color="currentColor" />
+            <strong>Swap exception</strong>
+          </div>
           <span>{outcome?.message ?? `Exception active: ${assignment.exceptionCode ?? 'EXCEPTION'}`}</span>
           {actions.reportException &&
             (assignment.exceptionCode === 'PULLED_MISMATCH' ||
@@ -476,10 +491,14 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
 
       {outcome?.kind === 'MISMATCH' && (
         <div class="hs-portal-banner hs-portal-banner-fault" role="alert" data-testid="portal-mismatch-panel">
+          <div class="hs-row">
+            <StateGlyphSvg kind="FAULT_X" size={14} color="currentColor" />
+            <strong>Scan mismatch</strong>
+          </div>
           <div>
-            <strong>Scan Mismatch / Error:</strong> {outcome.message}
+            {outcome.message}
             {outcome.expectedSuffix && (
-              <div class="hs-meta">
+              <div class="hs-mono hs-mt-1">
                 Expected suffix …{outcome.expectedSuffix} · Scanned {outcome.scannedValue ?? '—'}
               </div>
             )}
@@ -510,10 +529,12 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
         </div>
       )}
 
-      {/* Amber "Awaiting power-on" Card (`05` §6.9 item 3) */}
       {isPendingPowerOn && !isVerified && (
         <div class="hs-portal-banner hs-portal-banner-warn" data-testid="portal-awaiting-poweron">
-          <div style={{ fontWeight: 600 }}>Awaiting power-on — verify GPU visible after node boot</div>
+          <div class="hs-row">
+            <StateGlyphSvg kind="WARN_BANG" size={14} color="currentColor" />
+            <strong>Awaiting power-on — confirm GPU visible after node boot</strong>
+          </div>
           <div class="hs-portal-btn-row">
             <button
               type="button"
@@ -541,7 +562,7 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
           </div>
           {doaMode && (
             <div class="hs-portal-field">
-              <label for={`doa-${assignment.slotPath}`} class="hs-meta">
+              <label for={`doa-${assignment.slotPath}`} class="hs-label">
                 Scan failed (DOA) GPU serial
               </label>
               <input
@@ -554,7 +575,7 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
                 autocapitalize="none"
                 spellcheck={false}
                 enterkeyhint="done"
-                placeholder={assignment.installedScanned ?? 'Scan DOA serial…'}
+                placeholder={assignment.installedScanned ?? 'Scan DOA serial'}
                 onInput={(e) => setDoaSerial((e.currentTarget as HTMLInputElement).value)}
               />
               <button
@@ -564,18 +585,17 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
                 onClick={() => void executeReportDoa()}
                 data-testid="btn-submit-doa"
               >
-                Submit DOA Pull &amp; Request Certified Retry
+                Submit DOA pull and request certified retry
               </button>
             </div>
           )}
         </div>
       )}
 
-      {/* Exception Report Form */}
       {exceptionMode && actions.reportException && (
         <div class="hs-portal-section">
-          <label for={`exc-code-${assignment.slotPath}`} class="hs-meta">
-            Exception Reason
+          <label for={`exc-code-${assignment.slotPath}`} class="hs-label">
+            Exception reason
           </label>
           <select
             id={`exc-code-${assignment.slotPath}`}
@@ -587,12 +607,12 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
               )
             }
           >
-            <option value="WRONG_CARD_IN_SLOT">WRONG_CARD_IN_SLOT</option>
-            <option value="LABEL_UNREADABLE">LABEL_UNREADABLE</option>
-            <option value="OTHER">OTHER</option>
+            <option value="WRONG_CARD_IN_SLOT">Wrong card in slot</option>
+            <option value="LABEL_UNREADABLE">Label unreadable</option>
+            <option value="OTHER">Other</option>
           </select>
-          <label for={`exc-note-${assignment.slotPath}`} class="hs-meta">
-            Technician Note
+          <label for={`exc-note-${assignment.slotPath}`} class="hs-label">
+            Technician note
           </label>
           <input
             id={`exc-note-${assignment.slotPath}`}
@@ -602,8 +622,13 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
             onInput={(e) => setExceptionNote((e.currentTarget as HTMLInputElement).value)}
           />
           <div class="hs-portal-btn-row">
-            <button type="button" class="hs-portal-btn hs-portal-btn-warn" disabled={busy} onClick={() => void executeReportException()}>
-              Submit Exception
+            <button
+              type="button"
+              class="hs-portal-btn hs-portal-btn-warn"
+              disabled={busy}
+              onClick={() => void executeReportException()}
+            >
+              Submit exception
             </button>
             <button type="button" class="hs-portal-btn" onClick={() => setExceptionMode(false)}>
               Cancel
@@ -612,11 +637,10 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
         </div>
       )}
 
-      {/* Active Safety Checklist + Serial Scan Form (when not yet VERIFIED / Awaiting Power-On / HELD / DOA / EXCEPTION) */}
       {!isVerified && !isPendingPowerOn && !isHeldForNoc && !isTerminalDoa && !isExceptionBlocked && (
         <>
           <fieldset class="hs-portal-fieldset">
-            <legend class="hs-meta">MANDATORY SAFETY CHECKLIST</legend>
+            <legend class="hs-label">Safety checklist</legend>
             <label class="hs-portal-check">
               <input
                 type="checkbox"
@@ -645,7 +669,6 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
             )}
           </fieldset>
 
-          {/* Explicit >= 44px "Tap to scan" target for iOS Safari keyboard activation (`05` §6.9, `UI-D8`) */}
           <button
             type="button"
             class="hs-portal-btn"
@@ -657,8 +680,9 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
           </button>
 
           <div class="hs-portal-field">
-            <label for={`old-${assignment.slotPath}`} class="hs-meta">
-              Scan old GPU serial {assignment.pulledExpectedSuffix ? `(expected …${assignment.pulledExpectedSuffix})` : '(slot empty / optional)'}
+            <label for={`old-${assignment.slotPath}`} class="hs-label">
+              Scan old GPU serial{' '}
+              {assignment.pulledExpectedSuffix ? `(expected …${assignment.pulledExpectedSuffix})` : '(slot empty / optional)'}
             </label>
             <input
               ref={oldInputRef}
@@ -683,9 +707,9 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
           </div>
 
           <div class="hs-portal-field">
-            <label for={`new-${assignment.slotPath}`} class="hs-meta">
+            <label for={`new-${assignment.slotPath}`} class="hs-label">
               Scan replacement serial (cage {assignment.sourceCageId ?? 'OEM'} · assigned{' '}
-              {assignment.assignedSuffix ? `…${assignment.assignedSuffix}` : 'EXPEDITE'})
+              {assignment.assignedSuffix ? `…${assignment.assignedSuffix}` : 'expedite'})
             </label>
             <input
               ref={newInputRef}
@@ -703,7 +727,6 @@ function PortalAssignmentCard({ assignment, actions, retryBaseDelayMs }: Assignm
             />
           </div>
 
-          {/* Post-scan verification buttons (>= 44 px touch targets, `05` §6.9 item 3) */}
           <div class="hs-portal-btn-row">
             <button
               type="button"
@@ -765,19 +788,23 @@ export function PortalCutSheetView({
     <div class="hs-portal-wrap" data-testid="portal-cutsheet-view">
       {simulatedNoc && (
         <div class="hs-portal-banner hs-portal-banner-warn" role="status" data-testid="simulated-noc-banner">
-          <strong>Simulated (NOC)</strong> — Scans executed here are cryptographically tagged{' '}
-          <code class="hs-mono">channel=NOC_SIMULATED</code> in the custody chain.
+          <div class="hs-row">
+            <StateGlyphSvg kind="WARN_BANG" size={14} color="currentColor" />
+            <strong>Simulated (NOC)</strong>
+          </div>
+          <span>
+            Scans executed here are cryptographically tagged <code class="hs-id">channel=NOC_SIMULATED</code> in the custody chain.
+          </span>
         </div>
       )}
 
-      {/* Header: wave key, cage, ETA, mini Guilloche seal, progress X/Y verified */}
       <header class="hs-portal-header">
-        <div>
-          <div class="hs-meta">
-            REMOTE HANDS CUT-SHEET · CAGE {cages || '—'} · ETA {maxEta}m
+        <div class="hs-col-tight">
+          <div class="hs-label">
+            Remote hands cut-sheet · Cage {cages || '—'} · ETA {maxEta} min
           </div>
-          <div class="hs-mono" style={{ fontSize: '14px', fontWeight: 600 }}>
-            {sheet.jiraIssueKey ?? sheet.waveId.slice(0, 12)} · {sheet.verifiedCount}/{sheet.totalCount} verified
+          <div class="hs-id">
+            {sheet.jiraIssueKey ?? sheet.waveId.slice(0, 12)} · {sheet.verifiedCount} of {sheet.totalCount} verified
           </div>
         </div>
         <GuillocheSeal

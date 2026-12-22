@@ -1,29 +1,25 @@
 /**
- * Solve Plan Push Drawer (`05_UI_UX_REALTIME_DEMO.md` §6.4, §6.12 Copy Contract, `UI-D4`, `UI-D6`).
+ * Solve Plan Push Drawer (`05` v2.2 §6.4, §6.12 Copy Contract, UI-V2-03, UI-V2-07).
  *
- * Displays:
- * - Objective & Cash-Equivalent comparison cards with honest savings in `$`
- * - REQUIRED Greedy baseline definition (`copy-lint` enforced!)
- * - Greedy | Optimal | Both arrow toggle + Hall Tilt 3D lens toggle
- * - Assignment table (with delta vs greedy) + Blocked bays list
- * - Certified Dual Certificate badge opening the Dual Certificate Drawer (`c`)
- * - Commit Wave button (`commitWave` with idempotency key)
+ * Carbon Sheet upgrades:
+ * - Removes duplicate Greedy/Optimal/Both segmented control (now lives solely in command bar — fixes P1-5).
+ * - Honest modeled-cost & cash-equivalent framing (never displays confusing negative "savings"; shows
+ *   `Costs $10.29 more in cash` + plain explanation when scarcity shadow price trades cash for stockout safety).
+ * - Verbatim `GREEDY_BASELINE_LABEL` always rendered (`05` §6.12).
+ * - Certified badge pairs `"Optimal ✓"` directly adjacent to Dual Certificate verification status (`05` §6.12).
+ * - Two-line non-clipping assignment table cells that fit cleanly at 320 px drawer width (fixes P1-5).
+ * - Zero JSX `style={{}}` props!
  */
 import { useState } from 'preact/hooks';
 import { cost60ToDisplayCents, formatCents, GREEDY_BASELINE_LABEL } from '../../../../src/core/explain';
 import type { SolvePlanResponse } from '../../../shared/apiTypes';
 import { createClientRequestId, invokeResolver } from '../../../shared/bridge';
 import { StateGlyphSvg } from '../../../shared/glyphs';
-import type { ArrowMode } from './RackWall';
 
 export interface SolvePlanDrawerProps {
   plan: SolvePlanResponse;
-  arrowMode: ArrowMode;
-  tilted: boolean;
   activeCascadeSeed: number | null;
   canEdit: boolean;
-  onArrowModeChange: (mode: ArrowMode) => void;
-  onToggleTilt: () => void;
   onOpenCertificate: () => void;
   onSelectSlot: (slotPath: string) => void;
   onWaveCommitted: (jiraIssueKey: string | null) => void;
@@ -32,12 +28,8 @@ export interface SolvePlanDrawerProps {
 
 export function SolvePlanDrawer({
   plan,
-  arrowMode,
-  tilted,
   activeCascadeSeed,
   canEdit,
-  onArrowModeChange,
-  onToggleTilt,
   onOpenCertificate,
   onSelectSlot,
   onWaveCommitted,
@@ -74,8 +66,8 @@ export function SolvePlanDrawer({
       });
       setCommitMsg(
         res.jiraIssueKey
-          ? `Wave committed → Jira ${res.jiraIssueKey} (${res.status ?? 'ACTIVE'})`
-          : `Wave committed (${res.status ?? 'ACTIVE'})`,
+          ? `Wave ${res.jiraIssueKey} committed. Remote hands can start scanning.`
+          : `Wave committed (${res.status ?? 'ACTIVE'}).`,
       );
       onWaveCommitted(res.jiraIssueKey ?? null);
     } catch (err) {
@@ -86,123 +78,93 @@ export function SolvePlanDrawer({
   };
 
   return (
-    <aside class="hs-drawer" aria-label="Swap wave plan" data-testid="solve-plan-drawer">
+    <aside class="hs-drawer" aria-label="Swap plan" data-testid="solve-plan-drawer">
       <div class="hs-drawer-head">
-        <div>
-          <div class="hs-meta">
-            CERTIFIED SWAP PLAN{activeCascadeSeed !== null ? ` · SEED ${activeCascadeSeed}` : ''}
-          </div>
-          <div class="hs-mono" style={{ fontSize: '12px', fontWeight: 600 }}>
-            WAVE {plan.waveId?.slice(0, 12) ?? '—'} · {plan.solverMs ?? 0}ms
+        <div class="hs-col-tight">
+          <div class="hs-section-title">Swap plan</div>
+          <div class="hs-id hs-ink-2">
+            Wave {plan.waveId?.slice(0, 12) ?? '—'} · {plan.solverMs ?? 0} ms
+            {activeCascadeSeed !== null ? ` · seed ${activeCascadeSeed}` : ''}
           </div>
         </div>
-        <button type="button" class="hs-btn hs-btn-icon" aria-label="Close plan drawer" onClick={onClose}>
+        <button type="button" class="hs-btn hs-btn-quiet hs-btn-icon" aria-label="Dismiss" onClick={onClose}>
           ×
         </button>
       </div>
 
       <div class="hs-drawer-body">
-        {/* Certified Optimal Badge (always paired with certificate status — `05` §6.12 copy contract) */}
+        {/* Certified Optimal status row (`05` §6.12: "Optimal" directly adjacent to certificate status) */}
         {cert && (
-          <button
-            type="button"
-            class="hs-section"
-            style={{
-              borderColor: cert.verified ? 'var(--hs-optimal)' : 'var(--hs-fault)',
-              textAlign: 'start',
-              cursor: 'pointer',
-            }}
-            onClick={onOpenCertificate}
-            data-testid="open-cert-badge"
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-              <span class="hs-mono" style={{ fontSize: '11px', fontWeight: 600, color: 'var(--hs-optimal)' }}>
-                <StateGlyphSvg kind="VERIFIED_CHECK" size={11} color="var(--hs-optimal)" />{' '}
-                Optimal · dual certificate {cert.verified ? 'verified' : 'UNVERIFIED'} · {cert.maxViolation} violations
+          <div class="hs-drawer-section">
+            <div class="hs-row-between">
+              <span class={`hs-chip ${cert.verified ? 'hs-chip-opt' : 'hs-chip-fault'}`}>
+                <StateGlyphSvg
+                  kind={cert.verified ? 'VERIFIED_CHECK' : 'FAULT_X'}
+                  size={11}
+                  color="currentColor"
+                />
+                Optimal · dual certificate {cert.verified ? 'verified' : 'unverified'}
               </span>
-              <span class="hs-meta">OPEN (C) →</span>
+              <button
+                type="button"
+                class="hs-btn hs-btn-cert hs-btn-sm"
+                onClick={onOpenCertificate}
+                data-testid="open-cert-badge"
+              >
+                Certificate <kbd>C</kbd>
+              </button>
             </div>
-            <div class="hs-meta">
-              {cert.residualArcsChecked.toLocaleString()} residual arcs checked · sha8:{cert.certSha256.slice(0, 8)}
+            <div class="hs-note">
+              {cert.maxViolation} violations in {cert.residualArcsChecked.toLocaleString()} residual arcs ·{' '}
+              <span class="hs-id">sha8 {cert.certSha256.slice(0, 8)}</span>
             </div>
-          </button>
+          </div>
         )}
 
-        {/* Objective & Cash Comparison Cards */}
-        <div class="hs-section">
-          <h3 class="hs-section-title">OBJECTIVE &amp; CASH-EQUIVALENT SAVINGS</h3>
-          <div class="hs-metric-pair">
-            <div class="hs-metric-box">
-              <div class="hs-meta">OBJECTIVE SAVINGS (INCL. π_j)</div>
-              <div class="hs-num-hero" style={{ color: 'var(--hs-optimal)' }}>
-                {formatCents(objSavingsCents)}
-              </div>
-              <div class="hs-meta">
-                {objSavingsPct}% vs greedy ({formatCents(optObjCents)} vs {formatCents(greedyObjCents)})
-              </div>
-            </div>
-            <div class="hs-metric-box">
-              <div class="hs-meta">CASH-EQUIVALENT SAVINGS</div>
-              <div
-                class="hs-num-hero"
-                style={{ color: cashSavingsCents >= 0 ? 'var(--hs-verified)' : 'var(--hs-warn)' }}
-              >
-                {formatCents(cashSavingsCents)}
-              </div>
-              <div class="hs-meta">
-                {formatCents(optCashCents)} vs {formatCents(greedyCashCents)}
-              </div>
+        {/* Honest Modeled vs Cash Savings */}
+        <div class="hs-drawer-section">
+          <div class="hs-col-tight">
+            <div class="hs-figure hs-cert-accent">Saves {formatCents(objSavingsCents)}</div>
+            <div class="hs-label">in modeled cost</div>
+            <div class="hs-note">
+              {objSavingsPct}% below the greedy baseline ({formatCents(optObjCents)} vs {formatCents(greedyObjCents)}).
+              Modeled cost includes spare scarcity shadow price (π_j).
             </div>
           </div>
 
-          {/* Required Copy Contract: Greedy Baseline Definition (`05` §6.12) */}
-          <div class="hs-meta" data-testid="greedy-baseline-note">
-            {plan.greedy?.baselineLabel || GREEDY_BASELINE_LABEL}
-          </div>
-          {plan.savings?.framingNote && (
-            <div style={{ fontSize: '11px', color: 'var(--hs-warn)' }}>{plan.savings.framingNote}</div>
-          )}
-
-          {/* Arrow Comparison & Hall Tilt Controls */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <div class="hs-seg" role="group" aria-label="Plan arrows overlay">
-              {(['GREEDY', 'OPTIMAL', 'BOTH'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  class="hs-seg-btn"
-                  aria-pressed={arrowMode === m ? 'true' : 'false'}
-                  onClick={() => onArrowModeChange(m)}
-                >
-                  {m}
-                </button>
-              ))}
+          <div class="hs-col-tight hs-rule-top">
+            <div class={`hs-section-title ${cashSavingsCents >= 0 ? 'hs-text-ok' : 'hs-text-warn'}`}>
+              {cashSavingsCents >= 0
+                ? `Saves ${formatCents(cashSavingsCents)} in cash`
+                : `Costs ${formatCents(Math.abs(cashSavingsCents))} more in cash`}
             </div>
-            <button
-              type="button"
-              class={`hs-btn ${tilted ? 'hs-btn-active' : ''}`}
-              aria-pressed={tilted ? 'true' : 'false'}
-              onClick={onToggleTilt}
-            >
-              {tilted ? 'Exit Tilt (T)' : 'Hall Tilt (T)'}
-            </button>
+            <div class="hs-note">
+              {formatCents(optCashCents)} vs {formatCents(greedyCashCents)}.{' '}
+              {plan.savings?.framingNote ??
+                (cashSavingsCents < 0
+                  ? 'Preserves scarce local spares for higher-impact faults instead of draining the nearest cage.'
+                  : 'Direct labor and downtime savings before scarcity shadow pricing.')}
+            </div>
+          </div>
+
+          {/* Required Copy Contract: Verbatim Greedy Baseline (`05` §6.12) */}
+          <div class="hs-note hs-rule-top" data-testid="greedy-baseline-note">
+            {GREEDY_BASELINE_LABEL}
           </div>
         </div>
 
-        {/* Assignment Table */}
-        <div class="hs-section">
-          <h3 class="hs-section-title">ASSIGNMENTS ({assignments.length})</h3>
+        {/* Two-line non-clipping Assignment Table (fits cleanly in 320px drawer — P1-5) */}
+        <div class="hs-drawer-section">
+          <h3 class="hs-section-title">Assignments ({assignments.length})</h3>
           {assignments.length === 0 ? (
-            <div class="hs-meta">No eligible faulted slots require swaps in this scope.</div>
+            <div class="hs-note">No eligible faulted slots require swaps in this scope.</div>
           ) : (
-            <table class="hs-table">
+            <table class="hs-table hs-table-dense">
               <thead>
                 <tr>
-                  <th scope="col">Slot</th>
-                  <th scope="col">Source</th>
-                  <th scope="col">Spare</th>
+                  <th scope="col">Slot &amp; spare</th>
                   <th scope="col" class="hs-num">
-                    Δ vs Greedy
+                    Δ vs greedy
                   </th>
                 </tr>
               </thead>
@@ -214,30 +176,31 @@ export function SolvePlanDrawer({
                   return (
                     <tr key={a.slotPath}>
                       <td>
-                        <button
-                          type="button"
-                          class="hs-btn hs-btn-icon"
-                          style={{ border: 0, background: 'transparent', padding: 0, color: 'var(--hs-optimal)' }}
-                          onClick={() => onSelectSlot(a.slotPath)}
-                        >
-                          {a.slotPath}
-                        </button>
+                        <div class="hs-col-tight">
+                          <button
+                            type="button"
+                            class="hs-btn hs-btn-quiet hs-btn-sm hs-id"
+                            onClick={() => onSelectSlot(a.slotPath)}
+                          >
+                            {a.slotPath}
+                          </button>
+                          <span class="hs-note">
+                            <span class="hs-id">{a.kind === 'EXPEDITE_RMA' ? 'OEM expedite' : a.sourceCage ?? '—'}</span>
+                            {' · '}
+                            <span class="hs-id">{a.serial ? `…${a.serial.slice(-6)}` : 'RMA'}</span>
+                          </span>
+                        </div>
                       </td>
-                      <td class="hs-mono">
-                        {a.kind === 'EXPEDITE_RMA' ? 'OEM EXPEDITE' : a.sourceCage ?? '—'}
-                      </td>
-                      <td class="hs-mono">{a.serial ? `…${a.serial.slice(-6)}` : 'RMA'}</td>
                       <td
-                        class="hs-num"
-                        style={{
-                          color: differs
-                            ? delta > 0
-                              ? 'var(--hs-verified)'
-                              : 'var(--hs-warn)'
-                            : 'var(--hs-text-3)',
-                        }}
+                        class={`hs-num hs-nowrap ${
+                          differs ? (delta > 0 ? 'hs-text-ok' : 'hs-text-warn') : 'hs-ink-3'
+                        }`}
                       >
-                        {differs ? `${delta > 0 ? '-' : '+'}${formatCents(Math.abs(delta))}` : '—'}
+                        {differs
+                          ? delta === 0
+                            ? 'Rerouted'
+                            : `${delta > 0 ? '−' : '+'}${formatCents(Math.abs(delta))}`
+                          : '—'}
                       </td>
                     </tr>
                   );
@@ -247,47 +210,42 @@ export function SolvePlanDrawer({
           )}
         </div>
 
-        {/* Blocked Bays Withheld from Swaps */}
+        {/* Blocked Bays Withheld */}
         {blockedBays.length > 0 && (
-          <div class="hs-section" style={{ borderColor: 'var(--hs-bay)' }}>
-            <h3 class="hs-section-title" style={{ color: 'var(--hs-bay)' }}>
-              BLOCKED BAYS WITHHELD ({blockedBays.length})
-            </h3>
+          <div class="hs-drawer-section">
+            <h3 class="hs-section-title hs-text-bay">Blocked bays withheld ({blockedBays.length})</h3>
             {blockedBays.map((b) => (
-              <div key={b.slotPath} style={{ fontSize: '11px' }}>
+              <div key={b.slotPath} class="hs-col-tight">
                 <button
                   type="button"
-                  class="hs-mono"
-                  style={{
-                    border: 0,
-                    background: 'transparent',
-                    padding: 0,
-                    color: 'var(--hs-bay)',
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                  }}
+                  class="hs-btn hs-btn-quiet hs-btn-sm hs-id hs-text-bay"
                   onClick={() => onSelectSlot(b.slotPath)}
                 >
                   {b.slotPath}
-                </button>{' '}
-                — <span style={{ color: 'var(--hs-text-2)' }}>{b.headline}</span>
+                </button>
+                <span class="hs-note">{b.headline}</span>
               </div>
             ))}
           </div>
         )}
 
-        {/* Commit Action */}
+        {/* Commit Action (sole primary filled button inside drawer) */}
         {canEdit && plan.waveId && plan.planDigest && assignments.length > 0 && (
-          <div class="hs-section">
+          <div class="hs-drawer-section">
             <button
               type="button"
               class="hs-btn hs-btn-primary"
               disabled={committing}
               onClick={() => void onCommit()}
+              data-testid="btn-commit-wave"
             >
-              {committing ? 'Reserving Spares & Creating JSM Request…' : 'Commit Wave (Reserve Spares + JSM)'}
+              {committing ? 'Reserving spares and creating ticket…' : 'Commit swap wave'}
             </button>
-            {commitMsg && <div class="hs-meta">{commitMsg}</div>}
+            {commitMsg && (
+              <div class="hs-label" role="status">
+                {commitMsg}
+              </div>
+            )}
           </div>
         )}
       </div>

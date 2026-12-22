@@ -1,24 +1,29 @@
 /**
- * Sheet 2/5 — Waves & Signed Custody Tab (`05_UI_UX_REALTIME_DEMO.md` §6.5, F-15, F-19, F-20, F-21).
+ * Sheet 2/5 — Swap Waves & Signed Custody (`05_UI_UX_REALTIME_DEMO.md` v2.2 §6.5, UI-V2-11, F-15, F-19, F-20, F-21).
  *
- * Includes:
- * - Wave list with status chips, faults, objective & cash savings (with Greedy baseline definition), Jira key, age, progress bar
- * - Wave detail with live scan states, NOC actions (`confirmPowerOn`, `approveSubstitution`, `reserveSpare`, `cancelWave`)
- * - Printable Cut-Sheet preview with client-side ISO/IEC 18004 QR SVG (`qrcode-generator`, zero egress) + sandbox-safe print fallback
- * - Signed Custody Timeline with distinct hashed `channel` badge (`PORTAL` vs `NOC_SIMULATED`) & "Verify chain for this wave"
- * - In-app Remote-Hands Simulator (`PortalCutSheetView`, `simulatedNoc=true`, auto-shown when `!jsmAvailable`)
- * - RMA Lineage Concentric Rings SVG (`LineageRingsSvg`) with clickable segment evidence + "Generate escalation pack" preview
+ * Carbon Sheet upgrades:
+ * - Unboxed split-pane (`.hs-tab-grid` + `.hs-tab-grid-pane`), narrow `< 900 px` wave picker.
+ * - Custom `.hs-progress-track` / `.hs-progress-fill` (`useCssVars` `--hs-pct`) so `0 of 8` renders 0% fill on a visible track (fixes P1-4).
+ * - Verbatim `GREEDY_BASELINE_LABEL` from `src/core/explain` (`05` §6.12).
+ * - Contextual primary CTA (`Simulate remote hands` when `!jsmAvailable`, else `Verify custody chain`), destructive `Cancel wave` separated with confirm dialog.
+ * - Per-row `Simulate scan` button (`P2-2`) that opens and scrolls to the NOC simulator.
+ * - 96 px `GuillocheSeal size="medium"`, zero cyan outside certificate status, zero JSX `style={{}}` props.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ScanState } from '../../../../src/contracts/enums';
 import type { ScanOutcomeV1 } from '../../../../src/contracts/resolvers';
-import { cost60ToDisplayCents, formatCents } from '../../../../src/core/explain';
+import {
+  cost60ToDisplayCents,
+  formatCents,
+  GREEDY_BASELINE_LABEL,
+} from '../../../../src/core/explain';
 import type {
   TabShellProps,
   WaveDetailResponse,
   WaveSummaryRow,
 } from '../../../shared/apiTypes';
 import { createClientRequestId, getCachedSiteUrl, invokeResolver } from '../../../shared/bridge';
+import { useCssVars } from '../../../shared/domStyle';
 import { CopyButton, JsonExportDialog } from '../../../shared/FallbackModals';
 import { StateGlyphSvg } from '../../../shared/glyphs';
 import { GuillocheSeal } from '../../../shared/GuillocheSeal';
@@ -36,9 +41,6 @@ import {
 import { QrSvg } from '../../../shared/qrSvg';
 
 export type { TabShellProps };
-
-const GREEDY_BASELINE_DEFINITION =
-  'Greedy baseline = per-slot nearest-compatible spare in fault order (deterministic tie-break).';
 
 interface ChainVerifyResult {
   ok: boolean;
@@ -80,6 +82,15 @@ interface EscalationPackResponse {
   coverSource?: string;
 }
 
+const WAVE_FILTER_LABELS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'ALL', label: 'All' },
+  { key: 'ACTIVE', label: 'Active' },
+  { key: 'PLANNED', label: 'Planned' },
+  { key: 'VERIFIED', label: 'Verified' },
+  { key: 'CLOSED', label: 'Closed' },
+  { key: 'CANCELLED', label: 'Cancelled' },
+];
+
 function formatAge(createdAtMs: number): string {
   if (!createdAtMs) return '—';
   const diffSec = Math.max(0, Math.floor((Date.now() - createdAtMs) / 1000));
@@ -89,6 +100,25 @@ function formatAge(createdAtMs: number): string {
   const hr = Math.floor(min / 60);
   if (hr < 48) return `${hr}h`;
   return `${Math.floor(hr / 24)}d`;
+}
+
+function formatWaveStatus(status: string): string {
+  switch (status) {
+    case 'ACTIVE':
+      return 'Active';
+    case 'PLANNED':
+      return 'Planned';
+    case 'COMMITTING':
+      return 'Committing';
+    case 'VERIFIED':
+      return 'Verified';
+    case 'CLOSED':
+      return 'Closed';
+    case 'CANCELLED':
+      return 'Cancelled';
+    default:
+      return status;
+  }
 }
 
 function buildPortalRequestUrl(jiraIssueKey: string | null, waveId: string): string {
@@ -101,6 +131,37 @@ function buildPortalRequestUrl(jiraIssueKey: string | null, waveId: string): str
     ? `/servicedesk/customer/portal/1/${encodeURIComponent(jiraIssueKey)}`
     : `/hotswap/wave/${encodeURIComponent(waveId)}`;
   return hostOrigin ? `${hostOrigin}${path}` : path;
+}
+
+function ProgressBar({
+  value,
+  max,
+  label,
+  testId,
+}: {
+  value: number;
+  max: number;
+  label: string;
+  testId?: string;
+}) {
+  const fillRef = useRef<HTMLDivElement>(null);
+  const safeMax = Math.max(1, max);
+  const clamped = Math.max(0, Math.min(safeMax, value));
+  const pct = max > 0 ? Math.round((clamped / safeMax) * 1000) / 10 : 0;
+  useCssVars(fillRef, { '--hs-pct': `${pct}%` });
+  return (
+    <div
+      class="hs-progress-track"
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={safeMax}
+      aria-valuenow={clamped}
+      data-testid={testId}
+    >
+      <div ref={fillRef} class="hs-progress-fill" data-pct={pct} />
+    </div>
+  );
 }
 
 export default function WavesTab({
@@ -124,6 +185,7 @@ export default function WavesTab({
   const [chainVerify, setChainVerify] = useState<ChainVerifyResult | null>(null);
   const [showSimulator, setShowSimulator] = useState(!jsmAvailable);
   const [printDialogOpen, setPrintDialogOpen] = useState(false);
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [exportModal, setExportModal] = useState<{ title: string; filename: string; jsonText: string } | null>(null);
 
   // RMA Lineage Concentric Rings state
@@ -134,17 +196,23 @@ export default function WavesTab({
   const [escalationPack, setEscalationPack] = useState<EscalationPackResponse | null>(null);
 
   const printDialogRef = useRef<HTMLDialogElement>(null);
+  const cancelDialogRef = useRef<HTMLDialogElement>(null);
+  const simulatorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const dlg = printDialogRef.current;
-    if (!dlg) return;
-    if (printDialogOpen && !dlg.open) {
-      if (typeof dlg.showModal === 'function') dlg.showModal();
-      else dlg.setAttribute('open', '');
-    } else if (!printDialogOpen && dlg.open) {
-      dlg.close();
-    }
-  }, [printDialogOpen]);
+    const syncDialog = (dlg: HTMLDialogElement | null, open: boolean) => {
+      if (!dlg) return;
+      if (open && !dlg.open) {
+        if (typeof dlg.showModal === 'function') dlg.showModal();
+        else dlg.setAttribute('open', '');
+      } else if (!open && dlg.open) {
+        if (typeof dlg.close === 'function') dlg.close();
+        else dlg.removeAttribute('open');
+      }
+    };
+    syncDialog(printDialogRef.current, printDialogOpen);
+    syncDialog(cancelDialogRef.current, cancelConfirmOpen);
+  }, [printDialogOpen, cancelConfirmOpen]);
 
   const loadWaves = useCallback(async () => {
     setLoadingList(true);
@@ -241,7 +309,7 @@ export default function WavesTab({
     try {
       const res = await invokeResolver<Record<string, unknown>>('exportCustodyBundle', { cageId });
       setExportModal({
-        title: `Sealed Custody Bundle — Cage ${cageId}`,
+        title: `Sealed custody bundle — ${cageId}`,
         filename: `custody-${cageId}.json`,
         jsonText: JSON.stringify(res, null, 2),
       });
@@ -266,6 +334,13 @@ export default function WavesTab({
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const openAndScrollSimulator = () => {
+    setShowSimulator(true);
+    setTimeout(() => {
+      simulatorRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }, 40);
   };
 
   const latestAssignments = useMemo(() => {
@@ -328,45 +403,45 @@ export default function WavesTab({
   }, [custodyLegs, assignments]);
 
   return (
-    <section class="hs-tab-grid" aria-label="Waves and Signed Custody" data-testid="waves-tab">
+    <section class="hs-tab-grid" aria-label="Swap waves and signed custody" data-testid="waves-tab">
       {/* LEFT PANE: WAVE LIST */}
-      <aside class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'start' }}>
-        <div class="hs-banner">
-          <div>
-            <div class="hs-meta">SHEET 2/5 · SWAP WAVES</div>
-            <div class="hs-mono" style={{ fontSize: '12px', fontWeight: 600 }}>
-              HALL {hall} · OPS {opsProjectKey ?? '—'}
-            </div>
+      <aside class="hs-tab-grid-pane hs-wave-rail-desktop hs-col">
+        <div class="hs-row-between">
+          <div class="hs-col-tight">
+            <h2 class="hs-section-title">Swap waves</h2>
+            <span class="hs-note">
+              Hall {hall} · {opsProjectKey ?? 'Unconfigured'}
+            </span>
           </div>
-          <button type="button" class="hs-btn" onClick={() => void loadWaves()} disabled={loadingList}>
+          <button type="button" class="hs-btn hs-btn-compact" onClick={() => void loadWaves()} disabled={loadingList}>
             Refresh
           </button>
         </div>
 
-        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-          {['ALL', 'ACTIVE', 'PLANNED', 'VERIFIED', 'CLOSED', 'CANCELLED'].map((st) => (
+        <div class="hs-row-wrap" role="group" aria-label="Filter waves by status">
+          {WAVE_FILTER_LABELS.map((st) => (
             <button
-              key={st}
+              key={st.key}
               type="button"
               class="hs-filter-chip"
-              aria-pressed={statusFilter === st ? 'true' : 'false'}
-              onClick={() => setStatusFilter(st)}
+              aria-pressed={statusFilter === st.key ? 'true' : 'false'}
+              onClick={() => setStatusFilter(st.key)}
             >
-              {st}
+              {st.label}
             </button>
           ))}
         </div>
 
-        <div class="hs-meta" data-testid="waves-greedy-baseline">
-          {GREEDY_BASELINE_DEFINITION}
-        </div>
+        <p class="hs-note hs-m-0" data-testid="waves-greedy-baseline">
+          {GREEDY_BASELINE_LABEL}
+        </p>
 
         {loadingList ? (
           <div class="hs-meta">Loading swap waves…</div>
         ) : filteredWaves.length === 0 ? (
           <div class="hs-meta">No swap waves match filter {statusFilter}.</div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          <div class="hs-col-tight">
             {filteredWaves.map((w) => {
               const objSavCents = cost60ToDisplayCents(Math.max(0, Number(w.greedy_obj60) - Number(w.optimal_obj60)));
               const cashSavCents = cost60ToDisplayCents(Number(w.greedy_cash60) - Number(w.optimal_cash60));
@@ -376,47 +451,36 @@ export default function WavesTab({
               const chipCls =
                 w.status === 'VERIFIED' || w.status === 'CLOSED'
                   ? 'hs-chip-ok'
-                  : w.status === 'ACTIVE'
-                    ? 'hs-chip-opt'
-                    : w.status === 'PLANNED'
-                      ? 'hs-chip-warn'
-                      : '';
+                  : w.status === 'PLANNED' || w.status === 'COMMITTING'
+                    ? 'hs-chip-warn'
+                    : '';
               return (
                 <button
                   key={w.wave_id}
                   type="button"
+                  class="hs-wave-item"
+                  aria-current={isSelected ? 'true' : undefined}
                   onClick={() => setSelectedWaveId(w.wave_id)}
                   data-testid={`wave-row-${w.wave_id}`}
-                  style={{
-                    textAlign: 'start',
-                    padding: '8px',
-                    background: isSelected ? 'var(--hs-bg-2)' : 'var(--hs-bg-0)',
-                    border: `1px solid ${isSelected ? 'var(--hs-optimal)' : 'var(--hs-line)'}`,
-                    color: 'var(--hs-text-1)',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '4px',
-                  }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                    <span class="hs-mono" style={{ fontSize: '11px', fontWeight: 600 }}>
-                      {w.jira_issue_key ?? w.wave_id.slice(0, 12)}
-                    </span>
-                    <span class={`hs-chip ${chipCls}`}>{w.status}</span>
+                  <div class="hs-row-between">
+                    <span class="hs-id">{w.jira_issue_key ?? w.wave_id.slice(0, 12)}</span>
+                    <span class={`hs-chip ${chipCls}`}>{formatWaveStatus(w.status)}</span>
                   </div>
-                  <div class="hs-meta">
-                    FAULTS {w.fault_count} · {wVerified}/{wTotal} VERIFIED · AGE {formatAge(w.created_at)}
-                  </div>
-                  <progress
-                    max={Math.max(1, wTotal)}
+                  <span class="hs-note">
+                    {w.fault_count} faults · {wVerified} of {wTotal} verified · {formatAge(w.created_at)}
+                  </span>
+                  <ProgressBar
                     value={wVerified}
-                    aria-label={`Wave ${w.jira_issue_key ?? w.wave_id} verified progress`}
-                    style={{ width: '100%', height: '4px' }}
+                    max={wTotal}
+                    label={`Wave ${w.jira_issue_key ?? w.wave_id} verified progress`}
                   />
-                  <div class="hs-mono" style={{ fontSize: '11px', color: 'var(--hs-verified)' }}>
-                    OBJ SAV {formatCents(objSavCents)} · CASH SAV {cashSavCents < 0 ? `-${formatCents(Math.abs(cashSavCents))}` : formatCents(cashSavCents)}
-                  </div>
+                  <span class="hs-note hs-mono">
+                    Modeled {formatCents(objSavCents)} ·{' '}
+                    {cashSavCents < 0
+                      ? `Cash +${formatCents(Math.abs(cashSavCents))}`
+                      : `Cash ${formatCents(cashSavCents)}`}
+                  </span>
                 </button>
               );
             })}
@@ -425,7 +489,27 @@ export default function WavesTab({
       </aside>
 
       {/* RIGHT PANE: WAVE DETAIL + PRINTABLE QR CUT-SHEET + CUSTODY TIMELINE + SIMULATOR + LINEAGE RINGS */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', minInlineSize: 0 }}>
+      <div class="hs-tab-grid-pane hs-col-lg">
+        {/* Narrow viewport wave picker (< 900px) */}
+        <div class="hs-wave-picker-narrow hs-row-between">
+          <label for="hs-wave-picker-select" class="hs-label">
+            Wave
+          </label>
+          <select
+            id="hs-wave-picker-select"
+            class="hs-select hs-flex-1"
+            value={selectedWaveId ?? ''}
+            onChange={(e) => setSelectedWaveId((e.currentTarget as HTMLSelectElement).value || null)}
+          >
+            {filteredWaves.map((w) => (
+              <option key={w.wave_id} value={w.wave_id}>
+                {w.jira_issue_key ?? w.wave_id.slice(0, 12)} · {formatWaveStatus(w.status)} ({w.verified_count ?? 0}/
+                {w.total_count ?? w.fault_count})
+              </option>
+            ))}
+          </select>
+        </div>
+
         {error && (
           <div class="hs-portal-banner hs-portal-banner-fault" role="alert">
             {error}
@@ -439,66 +523,106 @@ export default function WavesTab({
 
         {loadingDetail && <div class="hs-meta">Loading wave details…</div>}
 
+        {!loadingDetail && !activeWave && (
+          <div class="hs-section">
+            <h2 class="hs-section-title">No swap wave selected</h2>
+            <p class="hs-lead">Plan and commit a swap wave from the Rack wall to track custody and remote hands here.</p>
+          </div>
+        )}
+
         {activeWave && (
           <>
-            {/* Wave Header & Actions */}
-            <div class="hs-section" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div class="hs-banner">
-                <div>
-                  <div class="hs-meta">
-                    WAVE {activeWave.wave_id} · JIRA {activeWave.jira_issue_key ?? 'UNCOMMITTED'}
+            {/* Wave Hero & Actions */}
+            <div class="hs-section">
+              <div class="hs-row-between hs-row-start">
+                <div class="hs-col-tight hs-flex-1">
+                  <div class="hs-row-wrap">
+                    <h2 class="hs-title">
+                      {activeWave.jira_issue_key ? `Swap wave ${activeWave.jira_issue_key}` : 'Swap wave'}
+                    </h2>
+                    <span class="hs-chip">{formatWaveStatus(activeWave.status)}</span>
                   </div>
-                  <div class="hs-mono" style={{ fontSize: '14px', fontWeight: 600 }}>
-                    {activeWave.status} · {verifiedTotal}/{latestAssignments.length} VERIFIED
+                  <div class="hs-figure">
+                    {verifiedTotal} of {latestAssignments.length} swaps verified
                   </div>
-                  <div class="hs-meta">
-                    Optimal {formatCents(cost60ToDisplayCents(activeWave.optimal_obj60))} vs Greedy{' '}
-                    {formatCents(cost60ToDisplayCents(activeWave.greedy_obj60))} ·{' '}
+                  <div class="hs-note">
+                    <span class="hs-id">{activeWave.wave_id}</span> ·{' '}
                     {Number(activeWave.cert_verified) === 1
-                      ? `Dual cert VERIFIED (${activeWave.max_violation} violations)`
-                      : 'Cert pending'}
+                      ? `Optimal ✓ ${formatCents(cost60ToDisplayCents(activeWave.optimal_obj60))} vs Greedy ${formatCents(cost60ToDisplayCents(activeWave.greedy_obj60))} · Dual certificate verified (${activeWave.max_violation} violations)`
+                      : `Planned ${formatCents(cost60ToDisplayCents(activeWave.optimal_obj60))} vs Greedy ${formatCents(cost60ToDisplayCents(activeWave.greedy_obj60))} · Certificate pending`}
                   </div>
                 </div>
                 <GuillocheSeal
                   certSha256={activeWave.cert_sha256 ?? '0'.repeat(64)}
                   status={Number(activeWave.cert_verified) === 1 ? 'VERIFIED' : 'IDLE'}
-                  size="mini"
+                  size="medium"
                 />
               </div>
 
-              <progress
-                max={Math.max(1, latestAssignments.length)}
+              <ProgressBar
                 value={verifiedTotal}
-                aria-label="Wave verification progress"
-                style={{ width: '100%', height: '6px' }}
+                max={latestAssignments.length}
+                label="Wave verification progress"
+                testId="wave-progress-bar"
               />
 
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }} class="hs-no-print">
-                <button
-                  type="button"
-                  class="hs-btn hs-btn-primary"
-                  disabled={busyAction !== null}
-                  onClick={() => void onVerifyChain()}
-                  data-testid="btn-verify-wave-chain"
-                >
-                  {busyAction === 'verify' ? 'Verifying…' : 'Verify chain for this wave'}
-                </button>
+              <div class="hs-row-wrap hs-no-print">
+                {!jsmAvailable ? (
+                  <>
+                    <button
+                      type="button"
+                      class="hs-btn hs-btn-primary"
+                      aria-pressed={showSimulator ? 'true' : 'false'}
+                      onClick={() => {
+                        if (showSimulator) setShowSimulator(false);
+                        else openAndScrollSimulator();
+                      }}
+                      data-testid="btn-toggle-noc-simulator"
+                    >
+                      {showSimulator ? 'Hide simulator' : 'Simulate remote hands'}
+                    </button>
+                    <button
+                      type="button"
+                      class="hs-btn"
+                      disabled={busyAction !== null}
+                      onClick={() => void onVerifyChain()}
+                      data-testid="btn-verify-wave-chain"
+                    >
+                      {busyAction === 'verify' ? 'Verifying…' : 'Verify custody chain'}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      class="hs-btn hs-btn-primary"
+                      disabled={busyAction !== null}
+                      onClick={() => void onVerifyChain()}
+                      data-testid="btn-verify-wave-chain"
+                    >
+                      {busyAction === 'verify' ? 'Verifying…' : 'Verify custody chain'}
+                    </button>
+                    <button
+                      type="button"
+                      class={`hs-btn ${showSimulator ? 'hs-btn-active' : ''}`}
+                      aria-pressed={showSimulator ? 'true' : 'false'}
+                      onClick={() => {
+                        if (showSimulator) setShowSimulator(false);
+                        else openAndScrollSimulator();
+                      }}
+                      data-testid="btn-toggle-noc-simulator"
+                    >
+                      {showSimulator ? 'Hide simulator' : 'Simulate remote hands'}
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
                   class="hs-btn"
-                  onClick={() => {
-                    try {
-                      if (typeof window.print === 'function') window.print();
-                      else setPrintDialogOpen(true);
-                    } catch {
-                      setPrintDialogOpen(true);
-                    }
-                  }}
+                  onClick={() => setPrintDialogOpen(true)}
                 >
-                  Print Cut-Sheet
-                </button>
-                <button type="button" class="hs-btn" onClick={() => setPrintDialogOpen(true)}>
-                  Cut-Sheet Preview
+                  Print cut-sheet
                 </button>
                 {distinctCages[0] && (
                   <button
@@ -507,18 +631,9 @@ export default function WavesTab({
                     disabled={busyAction !== null}
                     onClick={() => void onExportCustody(distinctCages[0]!)}
                   >
-                    Export Sealed Bundle ({distinctCages[0]})
+                    Export bundle ({distinctCages[0]})
                   </button>
                 )}
-                <button
-                  type="button"
-                  class={`hs-btn ${showSimulator ? 'hs-btn-active' : ''}`}
-                  aria-pressed={showSimulator ? 'true' : 'false'}
-                  onClick={() => setShowSimulator((v) => !v)}
-                  data-testid="btn-toggle-noc-simulator"
-                >
-                  {showSimulator ? 'Hide NOC Simulator' : 'Remote-Hands Simulator (NOC)'}
-                </button>
                 {canEdit && activeWave.status === 'COMMITTING' && (
                   <button
                     type="button"
@@ -533,30 +648,23 @@ export default function WavesTab({
                           clientRequestId: createClientRequestId('commit-retry'),
                         });
                         setNotice(
-                          `Wave committed live (${res.jiraIssueKey ?? 'Jira issue created'} · tier ${res.jsmTier ?? 'J0'}).`,
+                          `Wave committed (${res.jiraIssueKey ?? 'Jira issue created'} · tier ${res.jsmTier ?? 'J0'}).`,
                         );
                       })
                     }
                   >
-                    {busyAction === 'retry-commit' ? 'Committing…' : 'Retry Commit (Jira/JSM)'}
+                    {busyAction === 'retry-commit' ? 'Committing…' : 'Retry commit'}
                   </button>
                 )}
                 {canEdit && (activeWave.status === 'PLANNED' || activeWave.status === 'ACTIVE') && (
                   <button
                     type="button"
-                    class="hs-btn hs-btn-danger"
+                    class="hs-btn hs-btn-danger hs-btn-end"
                     disabled={busyAction !== null}
-                    onClick={() =>
-                      void runNocAction('cancel', async () => {
-                        await invokeResolver('cancelWave', {
-                          waveId: activeWave.wave_id,
-                          clientRequestId: createClientRequestId('cancel'),
-                        });
-                        setNotice(`Wave ${activeWave.wave_id.slice(0, 10)} cancelled.`);
-                      })
-                    }
+                    onClick={() => setCancelConfirmOpen(true)}
+                    data-testid="btn-cancel-wave"
                   >
-                    Cancel Wave
+                    Cancel wave
                   </button>
                 )}
               </div>
@@ -568,13 +676,13 @@ export default function WavesTab({
                   data-testid="chain-verify-result"
                 >
                   <strong>
-                    Custody Chain Verification (incl. LP(channel)):{' '}
-                    {chainVerify.verified ? 'VALID ✓' : 'INTEGRITY ALERT'}
+                    Custody chain verification (incl. LP(channel)):{' '}
+                    {chainVerify.verified ? 'Verified ✓' : 'Integrity alert'}
                   </strong>
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <div class="hs-row-wrap">
                     {chainVerify.cages.map((c) => (
-                      <span key={c.cageId} class="hs-mono" style={{ fontSize: '11px' }}>
-                        {c.cageId}: {c.ok ? 'OK' : 'FAIL'} · legs={c.verifiedLegs ?? 0} · head=#{c.headSeq ?? 0} · sig=
+                      <span key={c.cageId} class="hs-id">
+                        {c.cageId}: {c.ok ? 'OK' : 'Failed'} · {c.verifiedLegs ?? 0} legs · head #{c.headSeq ?? 0} ·{' '}
                         {c.rootSignatureStatus ?? '—'}
                       </span>
                     ))}
@@ -585,229 +693,154 @@ export default function WavesTab({
 
             {/* Assignments Table with Live Scan States & NOC Actions */}
             <div class="hs-section">
-              <h2 class="hs-section-title">ASSIGNMENTS &amp; LIVE SCAN STATES ({assignments.length})</h2>
-              <table class="hs-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Slot</th>
-                    <th scope="col">Att</th>
-                    <th scope="col">Kind</th>
-                    <th scope="col">Cage</th>
-                    <th scope="col">Assigned / Scanned</th>
-                    <th scope="col">Scan State</th>
-                    <th scope="col" class="hs-no-print">
-                      NOC Action
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {assignments.map((a, idx) => {
-                    const slotPath = String(a.slot_path ?? '');
-                    const scanState = String(a.scan_state ?? '');
-                    const excCode = a.exception_code ? String(a.exception_code) : null;
-                    const attemptNum = Number(a.attempt ?? 0);
-                    const retryPlan = retryPlans.find(
-                      (r) => String(r.slot_path) === slotPath && Number(r.for_attempt) === attemptNum + 1,
-                    );
-                    return (
-                      <tr key={`${slotPath}:${idx}`}>
-                        <td class="hs-mono">
-                          <button
-                            type="button"
-                            class="hs-btn"
-                            style={{ padding: '2px 5px', minBlockSize: '22px' }}
-                            onClick={() => onNavigateToSlot?.(slotPath)}
-                          >
-                            {slotPath}
-                          </button>
-                        </td>
-                        <td class="hs-mono">#{Number(a.attempt ?? 0)}</td>
-                        <td class="hs-mono">{String(a.assign_kind ?? '')}</td>
-                        <td class="hs-mono">{String(a.source_cage_id ?? 'OEM')}</td>
-                        <td class="hs-mono">
-                          {String(a.assigned_serial ?? 'EXPEDITE')}
-                          {a.installed_serial_scanned ? ` → ${String(a.installed_serial_scanned)}` : ''}
-                        </td>
-                        <td>
-                          <span
-                            class={`hs-chip ${
-                              scanState === 'VERIFIED'
-                                ? 'hs-chip-ok'
-                                : scanState === 'INSTALLED_SCANNED' || excCode === 'SUBSTITUTION_CROSS_CAGE'
-                                  ? 'hs-chip-warn'
-                                  : scanState === 'FAILED_DOA' || scanState === 'EXCEPTION'
-                                    ? 'hs-chip-fault'
-                                    : ''
-                            }`}
-                          >
-                            {scanState}
-                          </span>
-                        </td>
-                        <td class="hs-no-print">
-                          {canEdit && scanState === 'INSTALLED_SCANNED' && (
+              <h3 class="hs-section-title">Assignments ({assignments.length})</h3>
+              <div class="hs-scroll-x">
+                <table class="hs-table hs-table-dense">
+                  <thead>
+                    <tr>
+                      <th scope="col">Slot</th>
+                      <th scope="col">Attempt</th>
+                      <th scope="col">Cage</th>
+                      <th scope="col">Assigned / scanned</th>
+                      <th scope="col">State</th>
+                      <th scope="col" class="hs-no-print">
+                        Action
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {assignments.map((a, idx) => {
+                      const slotPath = String(a.slot_path ?? '');
+                      const scanState = String(a.scan_state ?? '');
+                      const excCode = a.exception_code ? String(a.exception_code) : null;
+                      const attemptNum = Number(a.attempt ?? 0);
+                      const retryPlan = retryPlans.find(
+                        (r) => String(r.slot_path) === slotPath && Number(r.for_attempt) === attemptNum + 1,
+                      );
+                      const canSimRow =
+                        scanState === 'RESERVED' ||
+                        scanState === 'PULLED_SCANNED' ||
+                        scanState === 'INSTALLED_SCANNED';
+                      return (
+                        <tr key={`${slotPath}:${idx}`}>
+                          <td class="hs-nowrap">
                             <button
                               type="button"
-                              class="hs-btn hs-btn-verified"
-                              disabled={busyAction !== null}
-                              onClick={() =>
-                                void runNocAction('poweron', async () => {
-                                  await invokeResolver('confirmPowerOn', {
-                                    waveId: activeWave.wave_id,
-                                    slotPath,
-                                    clientRequestId: createClientRequestId('nocpwr'),
-                                  });
-                                  setNotice(`Confirmed power-on for ${slotPath}.`);
-                                })
-                              }
+                              class="hs-btn hs-btn-compact hs-mono"
+                              onClick={() => onNavigateToSlot?.(slotPath)}
                             >
-                              ✓ Confirm Power-On
+                              {slotPath}
                             </button>
-                          )}
-                          {canEdit && excCode === 'SUBSTITUTION_CROSS_CAGE' && (
-                            <button
-                              type="button"
-                              class="hs-btn hs-btn-primary"
-                              disabled={busyAction !== null}
-                              onClick={() =>
-                                void runNocAction('sub', async () => {
-                                  await invokeResolver('approveSubstitution', {
-                                    waveId: activeWave.wave_id,
-                                    slotPath,
-                                    clientRequestId: createClientRequestId('sub'),
-                                  });
-                                  setNotice(`Approved cross-cage substitution for ${slotPath}.`);
-                                })
-                              }
-                            >
-                              Approve Substitution
-                            </button>
-                          )}
-                          {canEdit &&
-                            (scanState === 'FAILED_DOA' || scanState === 'EXPEDITE_PENDING') &&
-                            retryPlan && (
-                              <button
-                                type="button"
-                                class="hs-btn hs-btn-primary"
-                                disabled={busyAction !== null}
-                                onClick={() =>
-                                  void runNocAction('retry', async () => {
-                                    await invokeResolver('reserveSpare', {
-                                      waveId: activeWave.wave_id,
-                                      slotPath,
-                                      planDigest: String(retryPlan.plan_digest),
-                                      clientRequestId: createClientRequestId('resv'),
-                                    });
-                                    setNotice(`Reserved certified retry spare for ${slotPath}.`);
-                                  })
-                                }
-                              >
-                                Reserve Retry Spare
-                              </button>
-                            )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Printable Cut-Sheet Preview with Client-Side Bundled QR SVG (`05` §6.5) */}
-            <div class="hs-section" data-testid="printable-cutsheet-preview">
-              <h2 class="hs-section-title">PRINTABLE CUT-SHEET &amp; CLIENT-SIDE QR (ZERO EGRESS)</h2>
-              <div style={{ display: 'flex', gap: '14px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <div
-                  style={{ padding: '6px', background: '#FFFFFF', border: '1px solid var(--hs-line-strong)' }}
-                  data-testid="cutsheet-qr-box"
-                >
-                  <QrSvg value={portalUrl} size={108} label={`Portal Cut-Sheet QR for ${activeWave.jira_issue_key ?? activeWave.wave_id}`} />
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1, minInlineSize: '200px' }}>
-                  <div class="hs-meta">PORTAL CUT-SHEET URL (ENCODED IN QR)</div>
-                  <div class="hs-mono" style={{ fontSize: '11px', wordBreak: 'break-all' }}>
-                    {portalUrl}
-                  </div>
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }} class="hs-no-print">
-                    <CopyButton value={portalUrl} label="Copy Portal URL" />
-                    <span class="hs-meta">ISO/IEC 18004 ECC-M · Generated in-browser</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Signed Custody Timeline with Hashed Channel Badge (`PORTAL` vs `NOC_SIMULATED`, B8) */}
-            <div class="hs-section" data-testid="custody-timeline">
-              <h2 class="hs-section-title">SIGNED CUSTODY TIMELINE ({custodyLegs.length} LEGS)</h2>
-              {custodyLegs.length === 0 ? (
-                <div class="hs-meta">No custody legs recorded yet for this wave.</div>
-              ) : (
-                <div style={{ overflowX: 'auto' }}>
-                  <table class="hs-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Cage · Seq</th>
-                        <th scope="col">Event</th>
-                        <th scope="col">Serial · Loc · Δ</th>
-                        <th scope="col">Channel (Hashed)</th>
-                        <th scope="col">Signature</th>
-                        <th scope="col">Entry Hash</th>
-                        <th scope="col">Actor</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {custodyLegs.map((leg, i) => {
-                        const cid = String(leg.cage_id ?? '');
-                        const ch = String(leg.channel ?? 'UI');
-                        const delta = Number(leg.delta ?? 0);
-                        const isSim = ch === 'NOC_SIMULATED';
-                        const isPortal = ch === 'PORTAL';
-                        const sig = cageSignatures[cid];
-                        return (
-                          <tr key={`${cid}:${String(leg.seq)}:${i}`}>
-                            <td class="hs-mono" style={{ whiteSpace: 'nowrap' }}>
-                              {cid} #{String(leg.seq ?? '')}
-                            </td>
-                          <td class="hs-mono">{String(leg.event_type ?? '')}</td>
-                          <td class="hs-mono">
-                            {String(leg.serial ?? '')} · {String(leg.loc_ref ?? '')}{' '}
-                            <strong style={{ color: delta >= 0 ? 'var(--hs-verified)' : 'var(--hs-fault)' }}>
-                              {delta >= 0 ? `+${delta}` : `${delta}`}
-                            </strong>
+                          </td>
+                          <td class="hs-id hs-nowrap">
+                            #{attemptNum} · {String(a.assign_kind ?? '')}
+                          </td>
+                          <td class="hs-id hs-nowrap">{String(a.source_cage_id ?? 'OEM')}</td>
+                          <td class="hs-id">
+                            {String(a.assigned_serial ?? 'Expedite')}
+                            {a.installed_serial_scanned ? ` → ${String(a.installed_serial_scanned)}` : ''}
                           </td>
                           <td>
                             <span
-                              class={`hs-chip ${isSim ? 'hs-chip-warn' : isPortal ? 'hs-chip-ok' : ''}`}
-                              data-channel={ch}
-                              data-testid={`custody-channel-${ch}`}
+                              class={`hs-chip ${
+                                scanState === 'VERIFIED'
+                                  ? 'hs-chip-ok'
+                                  : scanState === 'INSTALLED_SCANNED' || excCode === 'SUBSTITUTION_CROSS_CAGE'
+                                    ? 'hs-chip-warn'
+                                    : scanState === 'FAILED_DOA' || scanState === 'EXCEPTION'
+                                      ? 'hs-chip-fault'
+                                      : ''
+                              }`}
                             >
-                              {isSim && <StateGlyphSvg kind="WARN_BANG" size={10} color="var(--hs-warn)" />}
-                              {isPortal && <StateGlyphSvg kind="VERIFIED_CHECK" size={10} color="var(--hs-verified)" />}
-                              {ch}
+                              {scanState}
                             </span>
                           </td>
-                          <td>
-                            <span
-                              class={`hs-chip ${sig?.signed ? 'hs-chip-ok' : 'hs-chip-warn'}`}
-                              data-testid={`custody-sig-${cid}`}
-                            >
-                              {sig?.signed ? `SIGNED (${sig.keyId})` : 'UNSIGNED'}
-                            </span>
+                          <td class="hs-no-print">
+                            <div class="hs-row-wrap">
+                              {canEdit && scanState === 'INSTALLED_SCANNED' && (
+                                <button
+                                  type="button"
+                                  class="hs-btn hs-btn-compact hs-btn-verified"
+                                  disabled={busyAction !== null}
+                                  onClick={() =>
+                                    void runNocAction('poweron', async () => {
+                                      await invokeResolver('confirmPowerOn', {
+                                        waveId: activeWave.wave_id,
+                                        slotPath,
+                                        clientRequestId: createClientRequestId('nocpwr'),
+                                      });
+                                      setNotice(`Confirmed power-on for ${slotPath}.`);
+                                    })
+                                  }
+                                >
+                                  Confirm power-on
+                                </button>
+                              )}
+                              {canEdit && excCode === 'SUBSTITUTION_CROSS_CAGE' && (
+                                <button
+                                  type="button"
+                                  class="hs-btn hs-btn-compact hs-btn-primary"
+                                  disabled={busyAction !== null}
+                                  onClick={() =>
+                                    void runNocAction('sub', async () => {
+                                      await invokeResolver('approveSubstitution', {
+                                        waveId: activeWave.wave_id,
+                                        slotPath,
+                                        clientRequestId: createClientRequestId('sub'),
+                                      });
+                                      setNotice(`Approved cross-cage substitution for ${slotPath}.`);
+                                    })
+                                  }
+                                >
+                                  Approve substitution
+                                </button>
+                              )}
+                              {canEdit &&
+                                (scanState === 'FAILED_DOA' || scanState === 'EXPEDITE_PENDING') &&
+                                retryPlan && (
+                                  <button
+                                    type="button"
+                                    class="hs-btn hs-btn-compact hs-btn-primary"
+                                    disabled={busyAction !== null}
+                                    onClick={() =>
+                                      void runNocAction('retry', async () => {
+                                        await invokeResolver('reserveSpare', {
+                                          waveId: activeWave.wave_id,
+                                          slotPath,
+                                          planDigest: String(retryPlan.plan_digest),
+                                          clientRequestId: createClientRequestId('resv'),
+                                        });
+                                        setNotice(`Reserved retry spare for ${slotPath}.`);
+                                      })
+                                    }
+                                  >
+                                    Reserve retry spare
+                                  </button>
+                                )}
+                              {canSimRow && (
+                                <button
+                                  type="button"
+                                  class="hs-btn hs-btn-compact"
+                                  onClick={openAndScrollSimulator}
+                                  data-testid={`btn-sim-scan-${slotPath}`}
+                                >
+                                  Simulate scan
+                                </button>
+                              )}
+                            </div>
                           </td>
-                          <td class="hs-mono">{String(leg.entry_hash ?? '').slice(0, 12)}…</td>
-                          <td class="hs-mono">{String(leg.actor_aaid ?? '').slice(0, 14)}</td>
                         </tr>
                       );
                     })}
                   </tbody>
-                  </table>
-                </div>
-              )}
+                </table>
+              </div>
             </div>
 
             {/* In-App Remote-Hands Simulator (`NOC_SIMULATED`, `05` §6.5) */}
             {showSimulator && simulatorSheet && (
-              <div class="hs-section hs-no-print" data-testid="noc-simulator-panel">
-                <h2 class="hs-section-title">IN-APP REMOTE-HANDS SIMULATOR (NOC PREVIEW)</h2>
+              <div ref={simulatorRef} class="hs-section hs-no-print" data-testid="noc-simulator-panel">
+                <h3 class="hs-section-title">Remote-hands simulator (NOC)</h3>
                 <PortalCutSheetView
                   sheet={simulatorSheet}
                   simulatedNoc
@@ -832,40 +865,126 @@ export default function WavesTab({
                 />
               </div>
             )}
+
+            {/* Printable Cut-Sheet Preview with Client-Side Bundled QR SVG */}
+            <div class="hs-section" data-testid="printable-cutsheet-preview">
+              <h3 class="hs-section-title">Printable cut-sheet and QR</h3>
+              <div class="hs-row-start">
+                <div class="hs-qr-plate" data-testid="cutsheet-qr-box">
+                  <QrSvg
+                    value={portalUrl}
+                    size={104}
+                    label={`Portal cut-sheet QR for ${activeWave.jira_issue_key ?? activeWave.wave_id}`}
+                  />
+                </div>
+                <div class="hs-col-tight hs-flex-1">
+                  <span class="hs-label">Portal cut-sheet URL</span>
+                  <span class="hs-id hs-break-all">{portalUrl}</span>
+                  <div class="hs-row-wrap hs-no-print hs-mt-1">
+                    <CopyButton value={portalUrl} label="Copy portal URL" compact />
+                    <span class="hs-note">ISO/IEC 18004 ECC-M · Generated in browser</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Signed Custody Timeline */}
+            <div class="hs-section" data-testid="custody-timeline">
+              <h3 class="hs-section-title">Signed custody timeline ({custodyLegs.length} legs)</h3>
+              {custodyLegs.length === 0 ? (
+                <div class="hs-meta">No custody legs recorded yet for this wave.</div>
+              ) : (
+                <div class="hs-scroll-x">
+                  <table class="hs-table hs-table-dense">
+                    <thead>
+                      <tr>
+                        <th scope="col">Cage · seq</th>
+                        <th scope="col">Event</th>
+                        <th scope="col">Serial · location · Δ</th>
+                        <th scope="col">Channel</th>
+                        <th scope="col">Signature</th>
+                        <th scope="col">Entry hash</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {custodyLegs.map((leg, i) => {
+                        const cid = String(leg.cage_id ?? '');
+                        const ch = String(leg.channel ?? 'UI');
+                        const delta = Number(leg.delta ?? 0);
+                        const isSim = ch === 'NOC_SIMULATED';
+                        const isPortal = ch === 'PORTAL';
+                        const sig = cageSignatures[cid];
+                        return (
+                          <tr key={`${cid}:${String(leg.seq)}:${i}`}>
+                            <td class="hs-id hs-nowrap">
+                              {cid} #{String(leg.seq ?? '')}
+                            </td>
+                            <td class="hs-id">{String(leg.event_type ?? '')}</td>
+                            <td class="hs-id">
+                              {String(leg.serial ?? '')} · {String(leg.loc_ref ?? '')}{' '}
+                              <strong class={delta >= 0 ? 'hs-text-ok' : 'hs-text-fault'}>
+                                {delta >= 0 ? `+${delta}` : `${delta}`}
+                              </strong>
+                            </td>
+                            <td>
+                              <span
+                                class={`hs-chip ${isSim ? 'hs-chip-warn' : isPortal ? 'hs-chip-ok' : ''}`}
+                                data-channel={ch}
+                                data-testid={`custody-channel-${ch}`}
+                              >
+                                {isSim && <StateGlyphSvg kind="WARN_BANG" size={10} color="var(--hs-warn)" />}
+                                {isPortal && <StateGlyphSvg kind="VERIFIED_CHECK" size={10} color="var(--hs-verified)" />}
+                                {ch}
+                              </span>
+                            </td>
+                            <td>
+                              <span
+                                class={`hs-chip ${sig?.signed ? 'hs-chip-ok' : 'hs-chip-warn'}`}
+                                data-testid={`custody-sig-${cid}`}
+                              >
+                                {sig?.signed ? `Signed (${sig.keyId})` : 'Unsigned'}
+                              </span>
+                            </td>
+                            <td class="hs-id">{String(leg.entry_hash ?? '').slice(0, 12)}…</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </>
         )}
 
-        {/* RMA Lineage Concentric Rings SVG + Lemon x2 Escalation Pack (`05` §6.5) */}
+        {/* RMA Lineage Concentric Rings & Lemon Escalation Pack */}
         <div class="hs-section hs-no-print" data-testid="waves-lineage-section">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <h2 class="hs-section-title" style={{ margin: 0 }}>
-              RMA LINEAGE CONCENTRIC RINGS &amp; LEMON ESCALATION PACK
-            </h2>
+          <div class="hs-row-between hs-row-wrap">
+            <h3 class="hs-section-title">RMA lineage and repeat-failure escalation</h3>
             <form
+              class="hs-row-wrap"
               onSubmit={(e) => {
                 e.preventDefault();
                 void loadLineage(lineageQuery);
               }}
-              style={{ display: 'flex', gap: '6px', alignItems: 'center' }}
             >
-              <label for="hs-lineage-input" class="hs-meta">
-                LINEAGE ID
+              <label for="hs-lineage-input" class="hs-label">
+                Lineage ID
               </label>
               <input
                 id="hs-lineage-input"
                 type="text"
-                class="hs-input"
-                style={{ width: '120px' }}
+                class="hs-input hs-input-sm"
                 value={lineageQuery}
                 onInput={(e) => setLineageQuery((e.currentTarget as HTMLInputElement).value)}
               />
-              <button type="submit" class="hs-btn">
+              <button type="submit" class="hs-btn hs-btn-compact">
                 Load
               </button>
               {lineageData && (
                 <button
                   type="button"
-                  class="hs-btn hs-btn-primary"
+                  class="hs-btn hs-btn-compact hs-btn-primary"
                   disabled={busyAction !== null}
                   onClick={() => void onGenerateEscalationPack()}
                   data-testid="btn-generate-escalation-pack"
@@ -876,14 +995,10 @@ export default function WavesTab({
             </form>
           </div>
 
-          {lineageError && (
-            <div class="hs-meta" style={{ color: 'var(--hs-fault)' }}>
-              {lineageError}
-            </div>
-          )}
+          {lineageError && <div class="hs-meta hs-text-fault">{lineageError}</div>}
 
           {lineageData && (
-            <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'flex-start', marginTop: '8px' }}>
+            <div class="hs-row-start hs-row-wrap">
               <LineageRingsSvg
                 lineageId={lineageData.lineage.lineage_id}
                 lemonLevel={Number(lineageData.lineage.lemon_level)}
@@ -892,72 +1007,56 @@ export default function WavesTab({
                 selectedSegmentId={selectedSeg?.id ?? null}
                 onSelectSegment={(seg) => setSelectedSeg(seg)}
               />
-              <div style={{ flex: 1, minInlineSize: '220px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div class="hs-col hs-flex-1">
                 <dl class="hs-explain-kv">
-                  <dt>Root Serial</dt>
+                  <dt>Root serial</dt>
                   <dd>{lineageData.lineage.root_serial}</dd>
                   <dt>Generations</dt>
                   <dd>{lineageData.lineage.generations}</dd>
                   <dt>RMAs (365d)</dt>
                   <dd>{lineageData.lineage.rma_count_365d}</dd>
-                  <dt>Lemon Status</dt>
+                  <dt>Repeat-failure status</dt>
                   <dd>
                     {Number(lineageData.lineage.lemon_level) >= 2
-                      ? `LEMON ×${lineageData.lineage.lemon_level}`
-                      : 'STANDARD'}
+                      ? `Lemon ×${lineageData.lineage.lemon_level}`
+                      : 'Standard'}
                   </dd>
                 </dl>
 
                 {selectedSeg && (
                   <div class="hs-portal-section" data-testid="lineage-segment-evidence">
-                    <div class="hs-meta">
-                      SEGMENT EVIDENCE · GEN {selectedSeg.generation} · {selectedSeg.phase}
+                    <div class="hs-label">
+                      Segment evidence · Gen {selectedSeg.generation} · {selectedSeg.phase}
                     </div>
-                    <div class="hs-mono" style={{ fontSize: '11px' }}>
-                      {selectedSeg.evidence}
-                    </div>
+                    <div class="hs-id">{selectedSeg.evidence}</div>
                   </div>
                 )}
 
                 {escalationPack && (
                   <div class="hs-portal-section" data-testid="escalation-pack-preview">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                      <strong class="hs-mono" style={{ fontSize: '11px', color: 'var(--hs-optimal)' }}>
-                        ESCALATION PACK · LEMON ×{escalationPack.lemonLevel}
+                    <div class="hs-row-between hs-row-wrap">
+                      <strong class="hs-label hs-ink-1">
+                        Escalation pack · Lemon ×{escalationPack.lemonLevel}
                       </strong>
-                      <div style={{ display: 'flex', gap: '6px' }}>
+                      <div class="hs-row">
                         <CopyButton value={escalationPack.sha256} label="Copy SHA" compact />
                         <button
                           type="button"
-                          class="hs-btn"
+                          class="hs-btn hs-btn-compact"
                           onClick={() =>
                             setExportModal({
-                              title: `Lemon Escalation Pack — ${escalationPack.lineageId}`,
+                              title: `Lemon escalation pack — ${escalationPack.lineageId}`,
                               filename: `escalation-${escalationPack.lineageId}.json`,
                               jsonText: escalationPack.bundleJson,
                             })
                           }
                         >
-                          Export Pack JSON
+                          Export JSON
                         </button>
                       </div>
                     </div>
-                    <div class="hs-mono" style={{ fontSize: '10px', color: 'var(--hs-text-3)', wordBreak: 'break-all' }}>
-                      sha256: {escalationPack.sha256}
-                    </div>
-                    <pre
-                      class="hs-mono"
-                      style={{
-                        margin: 0,
-                        maxBlockSize: '160px',
-                        overflow: 'auto',
-                        whiteSpace: 'pre-wrap',
-                        fontSize: '11px',
-                        color: 'var(--hs-text-2)',
-                      }}
-                    >
-                      {escalationPack.markdown}
-                    </pre>
+                    <div class="hs-note hs-mono hs-break-all">sha256 {escalationPack.sha256}</div>
+                    <pre class="hs-code-block hs-scroll-y-md">{escalationPack.markdown}</pre>
                   </div>
                 )}
               </div>
@@ -966,7 +1065,58 @@ export default function WavesTab({
         </div>
       </div>
 
-      {/* Sandbox-Safe Print Cut-Sheet Dialog Fallback (`UI-D8`) */}
+      {/* Cancel Wave Confirmation Dialog */}
+      {cancelConfirmOpen && activeWave && (
+        <dialog
+          ref={cancelDialogRef}
+          class="hs-dialog"
+          aria-labelledby="hs-cancel-wave-title"
+          onCancel={(e) => {
+            e.preventDefault();
+            setCancelConfirmOpen(false);
+          }}
+        >
+          <div class="hs-dialog-head">
+            <h2 id="hs-cancel-wave-title" class="hs-section-title">
+              Cancel swap wave {activeWave.jira_issue_key ?? activeWave.wave_id.slice(0, 12)}?
+            </h2>
+            <button type="button" class="hs-btn hs-btn-compact" onClick={() => setCancelConfirmOpen(false)}>
+              Keep wave
+            </button>
+          </div>
+          <div class="hs-dialog-body hs-col">
+            <p class="hs-lead">
+              Cancelling releases reserved spares back to their cages and unclaims open faulted slots so they can be
+              re-planned. Verified swaps remain recorded in custody.
+            </p>
+            <div class="hs-row hs-btn-end">
+              <button type="button" class="hs-btn" onClick={() => setCancelConfirmOpen(false)}>
+                Keep wave
+              </button>
+              <button
+                type="button"
+                class="hs-btn hs-btn-danger"
+                disabled={busyAction !== null}
+                data-testid="btn-confirm-cancel-wave"
+                onClick={() => {
+                  setCancelConfirmOpen(false);
+                  void runNocAction('cancel', async () => {
+                    await invokeResolver('cancelWave', {
+                      waveId: activeWave.wave_id,
+                      clientRequestId: createClientRequestId('cancel'),
+                    });
+                    setNotice(`Wave ${activeWave.wave_id.slice(0, 10)} cancelled.`);
+                  });
+                }}
+              >
+                Cancel wave
+              </button>
+            </div>
+          </div>
+        </dialog>
+      )}
+
+      {/* Sandbox-Safe Print Cut-Sheet Dialog Fallback */}
       {printDialogOpen && activeWave && (
         <dialog
           ref={printDialogRef}
@@ -978,55 +1128,55 @@ export default function WavesTab({
           }}
         >
           <div class="hs-dialog-head">
-            <div id="hs-print-cutsheet-title" class="hs-meta" style={{ color: 'var(--hs-text-1)' }}>
-              PRINTABLE CUT-SHEET — {activeWave.jira_issue_key ?? activeWave.wave_id}
-            </div>
-            <div style={{ display: 'flex', gap: '6px' }}>
+            <h2 id="hs-print-cutsheet-title" class="hs-section-title">
+              Printable cut-sheet — {activeWave.jira_issue_key ?? activeWave.wave_id}
+            </h2>
+            <div class="hs-row">
               <button
                 type="button"
-                class="hs-btn hs-btn-primary"
+                class="hs-btn hs-btn-primary hs-btn-compact"
                 onClick={() => {
                   try {
                     window.print();
                   } catch {
-                    // Iframe sandbox fallback: user can print modal or copy cut-sheet
+                    // Iframe sandbox fallback: user can copy cut-sheet or print dialog directly
                   }
                 }}
               >
                 Print
               </button>
-              <button type="button" class="hs-btn" onClick={() => setPrintDialogOpen(false)}>
+              <button type="button" class="hs-btn hs-btn-compact" onClick={() => setPrintDialogOpen(false)}>
                 Close
               </button>
             </div>
           </div>
-          <div class="hs-dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-              <div style={{ padding: '6px', background: '#FFFFFF' }}>
-                <QrSvg value={portalUrl} size={120} />
+          <div class="hs-dialog-body hs-col">
+            <div class="hs-row-start">
+              <div class="hs-qr-plate">
+                <QrSvg value={portalUrl} size={116} />
               </div>
-              <div class="hs-mono" style={{ fontSize: '11px' }}>
-                <div>WAVE: {activeWave.wave_id}</div>
-                <div>JIRA: {activeWave.jira_issue_key ?? 'UNCOMMITTED'}</div>
+              <div class="hs-col-tight hs-id hs-break-all">
+                <div>Wave: {activeWave.wave_id}</div>
+                <div>Jira: {activeWave.jira_issue_key ?? 'Uncommitted'}</div>
                 <div>URL: {portalUrl}</div>
               </div>
             </div>
-            <table class="hs-table">
+            <table class="hs-table hs-table-dense">
               <thead>
                 <tr>
                   <th scope="col">Slot</th>
-                  <th scope="col">Source Cage</th>
-                  <th scope="col">Assigned Spare</th>
+                  <th scope="col">Cage</th>
+                  <th scope="col">Assigned spare</th>
                   <th scope="col">State</th>
                 </tr>
               </thead>
               <tbody>
                 {latestAssignments.map((a, i) => (
                   <tr key={i}>
-                    <td class="hs-mono">{String(a.slot_path ?? '')}</td>
-                    <td class="hs-mono">{String(a.source_cage_id ?? 'OEM')}</td>
-                    <td class="hs-mono">{String(a.assigned_serial ?? 'EXPEDITE')}</td>
-                    <td class="hs-mono">{String(a.scan_state ?? '')}</td>
+                    <td class="hs-id hs-nowrap">{String(a.slot_path ?? '')}</td>
+                    <td class="hs-id hs-nowrap">{String(a.source_cage_id ?? 'OEM')}</td>
+                    <td class="hs-id">{String(a.assigned_serial ?? 'Expedite')}</td>
+                    <td class="hs-id">{String(a.scan_state ?? '')}</td>
                   </tr>
                 ))}
               </tbody>

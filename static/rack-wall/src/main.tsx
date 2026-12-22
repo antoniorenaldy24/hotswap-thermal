@@ -84,7 +84,7 @@ function AppRouter() {
   if (bootError) {
     return (
       <div class="hs-panel-surface" role="alert">
-        <span class="hs-meta" style={{ color: 'var(--hs-fault)' }}>
+        <span class="hs-label hs-text-fault">
           HOTSWAP-THERMAL boot error: {bootError}
         </span>
       </div>

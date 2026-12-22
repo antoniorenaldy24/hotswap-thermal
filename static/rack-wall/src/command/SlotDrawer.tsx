@@ -1,13 +1,11 @@
 /**
- * Slot Inspector Push Drawer (`05_UI_UX_REALTIME_DEMO.md` §6.3, `UI-D2`, `UI-D5`).
+ * Slot Inspector Push Drawer (`05` v2.2 §6.3, UI-V2-07).
  *
- * Renders:
- * - Shared Isometric Schematic 8-GPU Node Chassis Cutaway (`LIQUID_CDU` vs `AIR` swap)
- * - Engine 2 Bad-Bay / Card-Suspect headline
- * - 30-day fault list with axis chips (APP_IGNORED struck-through: "app-class — no hardware action")
- * - Allowed Bay lifecycle transitions with checklist + 20-char audit reason (`bayTransition`)
- * - INV-15 Impact explain + Lineage mini-summary
- * - Scoped `SOLVE` (single slot or `"Solve N selected"` for Shift-lasso multi-select)
+ * Carbon Sheet upgrades:
+ * - Title = slot path (mono `.hs-id`, ink-1, never cyan), subtitle `Slot`.
+ * - Full-bleed isometric `ChassisCutaway` hero with zero enclosing card border.
+ * - Bay-aware diagnosis fallback (fixes `SlotDrawer.tsx:171` contradiction when `bay_state === 'QUARANTINED'`).
+ * - Sentence case throughout, zero JSX `style={{}}` props, accessible `aria-label="Dismiss"` close control.
  */
 import { useState } from 'preact/hooks';
 import type { BayState } from '../../../../src/contracts/enums';
@@ -39,6 +37,21 @@ function allowedBayTransitions(current: BayState, isAdmin: boolean): BayState[] 
   return ['OK', 'QUARANTINED'];
 }
 
+export function deriveSlotDiagnosisText(detail: SlotDetailResponse): string {
+  if (detail.bayEvaluation.headline) return detail.bayEvaluation.headline;
+  if (detail.slot.bay_state === 'QUARANTINED') {
+    return detail.slot.bay_reason
+      ? `Bay quarantined. ${detail.slot.bay_reason}`
+      : 'Bay quarantined. Two or more distinct cards failed in this bay within 30 days.';
+  }
+  if (detail.slot.bay_state === 'INSPECTION') {
+    return detail.slot.bay_reason
+      ? `Bay under inspection. ${detail.slot.bay_reason}`
+      : 'Bay under inspection pending technician checklist clearance.';
+  }
+  return 'No card or bay pattern found yet.';
+}
+
 export function SlotDrawer({
   slotPath,
   detail,
@@ -68,7 +81,7 @@ export function SlotDrawer({
   const submitBayTransition = async () => {
     if (!slot || !targetBay) return;
     if (reason.trim().length < 20) {
-      setBayMsg('Reason must be at least 20 characters for custody audit trail.');
+      setBayMsg('Reason must be at least 20 characters for the custody audit trail.');
       return;
     }
     setSubmittingBay(true);
@@ -78,14 +91,12 @@ export function SlotDrawer({
         slotPath: slot.slot_path,
         to: targetBay,
         reason: reason.trim(),
-        ...(targetBay === 'OK'
-          ? { checklist: { riserChecked, powerChecked, coolingChecked } }
-          : {}),
+        ...(targetBay === 'OK' ? { checklist: { riserChecked, powerChecked, coolingChecked } } : {}),
         clientRequestId: createClientRequestId('bay'),
       });
       setTargetBay('');
       setReason('');
-      setBayMsg(`Bay transitioned to ${targetBay}.`);
+      setBayMsg(`Bay transitioned to ${targetBay.toLowerCase()}.`);
       onRefreshSlot();
     } catch (err) {
       setBayMsg(err instanceof Error ? err.message : String(err));
@@ -94,33 +105,36 @@ export function SlotDrawer({
     }
   };
 
+  const domains = detail
+    ? detail.impact.affectedDomainIds ?? [
+        ...(detail.impact.touchedSyncDomainIds ?? []),
+        ...(detail.impact.touchedElasticDomainIds ?? []),
+      ]
+    : [];
+
   return (
-    <aside class="hs-drawer" aria-label={`Slot inspector ${slotPath}`} data-testid="slot-drawer">
+    <aside class="hs-drawer" aria-label={`Slot ${slotPath}`} data-testid="slot-drawer">
       <div class="hs-drawer-head">
-        <div>
-          <div class="hs-meta">SLOT INSPECTOR</div>
-          <div class="hs-mono" style={{ fontSize: '13px', fontWeight: 600, color: 'var(--hs-optimal)' }}>
-            {slotPath}
-          </div>
+        <div class="hs-col-tight">
+          <div class="hs-id">{slotPath}</div>
+          <div class="hs-note">Slot</div>
         </div>
-        <button type="button" class="hs-btn hs-btn-icon" aria-label="Close slot inspector" onClick={onClose}>
+        <button type="button" class="hs-btn hs-btn-quiet hs-btn-icon" aria-label="Dismiss" onClick={onClose}>
           ×
         </button>
       </div>
 
       <div class="hs-drawer-body">
-        {loading && <div class="hs-meta">Loading slot telemetry &amp; impact…</div>}
+        {loading && <div class="hs-label">Loading slot telemetry…</div>}
         {error && (
-          <div class="hs-section" style={{ borderColor: 'var(--hs-fault)' }}>
-            <span class="hs-meta" style={{ color: 'var(--hs-fault)' }}>
-              {error}
-            </span>
+          <div class="hs-label hs-text-fault" role="alert">
+            {error}
           </div>
         )}
 
         {slot && detail && (
           <>
-            {/* Shared Isometric Schematic 8-GPU Node Chassis Cutaway (UI-D5) */}
+            {/* Full-bleed Isometric Schematic Cutaway Hero (§5.2) */}
             <ChassisCutaway
               chassisType={slot.chassis_type}
               coolingClass={slot.cooling_class}
@@ -131,23 +145,13 @@ export function SlotDrawer({
               traySlid={true}
             />
 
-            {/* Engine 2 Headline (Bad-Bay or Card-Suspect) */}
-            <div
-              class="hs-section"
-              style={{
-                borderColor:
-                  slot.bay_state === 'QUARANTINED'
-                    ? 'var(--hs-bay)'
-                    : slot.slot_state === 'FAULTED'
-                      ? 'var(--hs-fault)'
-                      : 'var(--hs-line)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                <span class="hs-section-title">HARDWARE DIAGNOSIS (ENGINE 2)</span>
+            {/* Diagnosis & Identity */}
+            <div class="hs-drawer-section">
+              <div class="hs-row-between">
+                <h3 class="hs-section-title">Diagnosis</h3>
                 <ExplainPopover spec={detail.bayExplain} buttonLabel="How Bad-Bay diagnosis is computed" />
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <div class="hs-row-wrap">
                 <span
                   class={`hs-chip ${
                     slot.bay_state === 'QUARANTINED'
@@ -159,50 +163,45 @@ export function SlotDrawer({
                           : ''
                   }`}
                 >
-                  {slot.bay_state !== 'OK' && <StateGlyphSvg kind="BAY_SLASH" size={11} />}
-                  {slot.slot_state === 'FAULTED' && slot.bay_state === 'OK' && <StateGlyphSvg kind="FAULT_X" size={11} />}
-                  {slot.slot_state}
-                  {slot.bay_state !== 'OK' ? ` · BAY ${slot.bay_state}` : ''}
+                  {slot.bay_state !== 'OK' && <StateGlyphSvg kind="BAY_SLASH" size={11} color="currentColor" />}
+                  {slot.slot_state === 'FAULTED' && slot.bay_state === 'OK' && (
+                    <StateGlyphSvg kind="FAULT_X" size={11} color="currentColor" />
+                  )}
+                  {slot.slot_state === 'FAULTED' ? 'Faulted' : slot.slot_state.toLowerCase().replace(/_/g, ' ')}
+                  {slot.bay_state !== 'OK' ? `, bay ${slot.bay_state.toLowerCase()}` : ''}
                 </span>
-                <span class="hs-chip">{slot.required_sku}</span>
-                <span class="hs-chip">{slot.home_cage_id}</span>
+                <span class="hs-id hs-ink-2">{slot.required_sku}</span>
+                <span class="hs-id hs-ink-2">{slot.home_cage_id}</span>
               </div>
-              <div style={{ fontSize: '12px', color: 'var(--hs-text-1)', fontWeight: 500 }}>
-                {detail.bayEvaluation.headline ?? slot.bay_reason ?? 'No active Bad-Bay or Card-Suspect escalation.'}
+              <div class="hs-ink-1" data-testid="slot-diagnosis-text">
+                {deriveSlotDiagnosisText(detail)}
               </div>
-              <dl class="hs-explain-kv" style={{ marginTop: '4px' }}>
-                <dt>Installed Serial</dt>
-                <dd>{slot.installed_sn ?? 'EMPTY'}</dd>
+              <dl class="hs-explain-kv">
+                <dt>Installed serial</dt>
+                <dd>{slot.installed_sn ?? 'Empty'}</dd>
                 <dt>Lot ID</dt>
                 <dd>{unit?.lot_id ?? '—'}</dd>
                 <dt>Lineage</dt>
-                <dd>
-                  {unit ? `${unit.lineage_id} (Gen ${unit.generation}, NTF ${unit.ntf_count})` : '—'}
-                </dd>
+                <dd>{unit ? `${unit.lineage_id} (Gen ${unit.generation}, NTF ${unit.ntf_count})` : '—'}</dd>
               </dl>
             </div>
 
-            {/* Impact Explain (Engine 3, INV-15) */}
-            <div class="hs-section">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span class="hs-section-title">CAPACITY IMPACT (ENGINE 3)</span>
-                <ExplainPopover spec={detail.impactExplain} buttonLabel="How slot impact is computed" />
+            {/* Capacity Impact */}
+            <div class="hs-drawer-section">
+              <div class="hs-row-between">
+                <h3 class="hs-section-title">Capacity impact</h3>
+                <ExplainPopover spec={detail.impactExplain} buttonLabel="How slot impact is computed">
+                  <span class="hs-figure hs-explain-dotted">{formatCentsPerHr(detail.impact.rateCentsHr)}</span>
+                </ExplainPopover>
               </div>
-              <div class="hs-num-hero">{formatCentsPerHr(detail.impact.rateCentsHr)}</div>
-              <div class="hs-meta">
-                {(() => {
-                  const domains = detail.impact.affectedDomainIds ?? [
-                    ...(detail.impact.touchedSyncDomainIds ?? []),
-                    ...(detail.impact.touchedElasticDomainIds ?? []),
-                  ];
-                  return `DOMAINS: ${domains.length > 0 ? domains.join(', ') : 'UNALLOCATED'}`;
-                })()}
+              <div class="hs-note">
+                {domains.length > 0 ? `Domains: ${domains.join(', ')}` : 'Unallocated'}
               </div>
             </div>
 
-            {/* Solve Action (supports Shift+Lasso multi-select scope) */}
-            <div class="hs-section">
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {/* Plan Action */}
+            <div class="hs-drawer-section">
+              <div class="hs-row-wrap">
                 <button
                   type="button"
                   class="hs-btn hs-btn-primary"
@@ -211,22 +210,22 @@ export function SlotDrawer({
                   onClick={() => onSolve(multiCount > 1 ? commonMultiScope : slot.slot_path)}
                 >
                   {solving
-                    ? 'Solving…'
+                    ? 'Planning…'
                     : multiCount > 1
-                      ? `Solve ${multiCount} Selected (${commonMultiScope ?? 'Hall'})`
-                      : 'Solve This Slot'}
+                      ? `Plan swaps for ${multiCount} selected (${commonMultiScope ?? 'Hall'})`
+                      : 'Plan swap for this slot'}
                 </button>
                 <button type="button" class="hs-btn" disabled={solving} onClick={() => onSolve(undefined)}>
-                  Solve Entire Hall
+                  Plan entire hall
                 </button>
               </div>
             </div>
 
-            {/* Allowed Bay Lifecycle Controls (`02` §3.3.2, `05` §6.3) */}
+            {/* Allowed Bay Lifecycle Controls */}
             {canEdit && (
-              <div class="hs-section">
-                <h3 class="hs-section-title">BAY LIFECYCLE CONTROLS</h3>
-                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <div class="hs-drawer-section">
+                <h3 class="hs-section-title">Bay lifecycle</h3>
+                <div class="hs-row-wrap">
                   {allowedBayTransitions(slot.bay_state, isAdmin).map((st) => (
                     <button
                       key={st}
@@ -234,45 +233,47 @@ export function SlotDrawer({
                       class={`hs-btn ${targetBay === st ? 'hs-btn-active' : ''}`}
                       onClick={() => setTargetBay(st)}
                     >
-                      Set → {st}
+                      Set {st.toLowerCase()}
                     </button>
                   ))}
                 </div>
 
                 {targetBay && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
+                  <div class="hs-col hs-mt-1">
                     {targetBay === 'OK' && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px' }}>
-                        <label>
+                      <div class="hs-col-tight">
+                        <label class="hs-row">
                           <input
                             type="checkbox"
                             checked={riserChecked}
                             onChange={(e) => setRiserChecked((e.currentTarget as HTMLInputElement).checked)}
-                          />{' '}
-                          PCIe / SXM riser &amp; pins inspected
+                          />
+                          <span>PCIe / SXM riser and pins inspected</span>
                         </label>
-                        <label>
+                        <label class="hs-row">
                           <input
                             type="checkbox"
                             checked={powerChecked}
                             onChange={(e) => setPowerChecked((e.currentTarget as HTMLInputElement).checked)}
-                          />{' '}
-                          48V / busbar power rail verified
+                          />
+                          <span>48V / busbar power rail verified</span>
                         </label>
-                        <label>
+                        <label class="hs-row">
                           <input
                             type="checkbox"
                             checked={coolingChecked}
                             onChange={(e) => setCoolingChecked((e.currentTarget as HTMLInputElement).checked)}
-                          />{' '}
-                          {slot.cooling_class === 'LIQUID_CDU'
-                            ? 'CDU manifold & coldplate reseated'
-                            : 'Air cooling shroud & thermal interface verified'}
+                          />
+                          <span>
+                            {slot.cooling_class === 'LIQUID_CDU'
+                              ? 'CDU manifold and coldplate reseated'
+                              : 'Air cooling shroud and thermal interface verified'}
+                          </span>
                         </label>
                       </div>
                     )}
-                    <label class="hs-meta" for="hs-bay-reason">
-                      Audit Reason (min 20 chars)
+                    <label class="hs-label" for="hs-bay-reason">
+                      Audit reason (min 20 characters)
                     </label>
                     <input
                       id="hs-bay-reason"
@@ -282,48 +283,54 @@ export function SlotDrawer({
                       placeholder="e.g. Replaced SXM baseboard riser and passed DCGM L3"
                       onInput={(e) => setReason((e.currentTarget as HTMLInputElement).value)}
                     />
-                    <div style={{ display: 'flex', gap: '6px' }}>
+                    <div class="hs-row">
                       <button
                         type="button"
                         class="hs-btn hs-btn-primary"
                         disabled={submittingBay}
                         onClick={() => void submitBayTransition()}
                       >
-                        {submittingBay ? 'Saving…' : `Confirm → ${targetBay}`}
+                        {submittingBay ? 'Saving…' : `Confirm ${targetBay.toLowerCase()}`}
                       </button>
-                      <button type="button" class="hs-btn" onClick={() => setTargetBay('')}>
+                      <button type="button" class="hs-btn hs-btn-quiet" onClick={() => setTargetBay('')}>
                         Cancel
                       </button>
                     </div>
                   </div>
                 )}
-                {bayMsg && <div class="hs-meta">{bayMsg}</div>}
+                {bayMsg && <div class="hs-label">{bayMsg}</div>}
               </div>
             )}
 
-            {/* 30-Day Fault History (APP_IGNORED struck-through per `05` §6.3) */}
-            <div class="hs-section">
-              <h3 class="hs-section-title">FAULT EVENTS (30D · {detail.faults30d.length})</h3>
+            {/* 30-Day Fault History */}
+            <div class="hs-drawer-section">
+              <h3 class="hs-section-title">Fault events (30 days · {detail.faults30d.length})</h3>
               {detail.faults30d.length === 0 ? (
-                <div class="hs-meta">No fault signals recorded in last 30 days.</div>
+                <div class="hs-note">No fault signals recorded in the last 30 days.</div>
               ) : (
                 detail.faults30d.map((ev) => {
                   const isIgnored = ev.fault_axis === 'APP_IGNORED';
                   return (
                     <div key={ev.event_id} class="hs-fault-item" data-ignored={isIgnored ? 'true' : 'false'}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                        <span class={`hs-mono ${isIgnored ? 'hs-strike' : ''}`} style={{ fontSize: '11px', fontWeight: 600 }}>
-                          {ev.signal_code}
-                        </span>
-                        <span class={`hs-chip ${ev.fault_axis === 'SLOT_HW' ? 'hs-chip-bay' : ev.fault_axis === 'CARD_HW' ? 'hs-chip-fault' : ''}`}>
+                      <div class="hs-row-between">
+                        <span class={`hs-id ${isIgnored ? 'hs-strike' : ''}`}>{ev.signal_code}</span>
+                        <span
+                          class={`hs-chip ${
+                            ev.fault_axis === 'SLOT_HW'
+                              ? 'hs-chip-bay'
+                              : ev.fault_axis === 'CARD_HW'
+                                ? 'hs-chip-fault'
+                                : ''
+                          }`}
+                        >
                           {ev.fault_axis}
                         </span>
                       </div>
                       {isIgnored ? (
-                        <div class="hs-meta">app-class — no hardware action</div>
+                        <div class="hs-note">App-class error. No hardware action.</div>
                       ) : (
-                        <div class="hs-meta">
-                          POLICY {ev.policy} · SN {ev.serial ?? 'UNATTRIBUTED'} · {ev.ingest_channel}
+                        <div class="hs-note">
+                          Policy {ev.policy} · Serial <span class="hs-id">{ev.serial ?? 'unattributed'}</span> · {ev.ingest_channel}
                         </div>
                       )}
                     </div>

@@ -12,3 +12,4 @@ __pycache__/
 .pytest_cache/
 companion/netbox-sync-agent/build/
 companion/netbox-sync-agent/dist/
+docs/panel_captures/

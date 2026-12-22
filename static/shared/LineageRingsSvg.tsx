@@ -1,12 +1,11 @@
 /**
- * RMA Lineage Concentric Rings SVG (`05_UI_UX_REALTIME_DEMO.md` §6.5 & §6.2, F-19, F-33).
+ * RMA Lineage Concentric Rings SVG (`05` v2.2 §6.5 & §6.2, F-19, F-33).
  *
- * Shared between `WavesTab` (WP-12) and `IssuePanel` (WP-13):
+ * Shared between `WavesTab` and `IssuePanel`:
  * - Center disc = `lineage_id`
  * - Ring `n` (`1..generations`) = generation `n`, segmented by lifecycle phases
- *   (`INSTALLED`, `FAULTED`, `BENCH`, `OEM`, `BURN_IN`) and colored by outcome
- * - Outer `LEMON ×2` / `×3` drafting badge when `lemonLevel >= 2`
- * - Clicking any segment reveals its evidence payload
+ * - Outer `LEMON ×2` / `×3` badge when `lemonLevel >= 2`
+ * - Zero cyan (cyan reserved strictly for certified artifacts, `UI-D4`) and zero JSX `style={{}}`.
  */
 import { useMemo } from 'preact/hooks';
 
@@ -104,12 +103,12 @@ export function buildLineageRingSegments(
       const a0 = -Math.PI / 2 + p * step + gap * 0.5;
       const a1 = -Math.PI / 2 + (p + 1) * step - gap * 0.5;
 
-      let color = 'var(--hs-line)';
+      let color = 'var(--hs-rule)';
       let outcome = 'NOT_REACHED';
       let evidence = `${u.serial} (Gen ${u.generation}) · ${phase}: not reached`;
 
       if (phase === 'INSTALLED') {
-        color = u.state === 'INSTALLED' ? 'var(--hs-verified)' : 'var(--hs-text-3)';
+        color = u.state === 'INSTALLED' ? 'var(--hs-verified)' : 'var(--hs-ink-3)';
         outcome = u.state === 'INSTALLED' ? 'ACTIVE' : 'REPLACED';
         evidence = `${u.serial} · Lot ${u.lot_id} · Location ${u.location_ref} · State ${u.state}`;
       } else if (phase === 'FAULTED') {
@@ -134,17 +133,18 @@ export function buildLineageRingSegments(
             latestRma.state === 'REPLACEMENT_RECEIVED' ||
             latestRma.state === 'CLOSED_RESTOCKED')
         ) {
-          color = 'var(--hs-optimal)';
+          color = 'var(--hs-ink-2)';
           outcome = latestRma.oem_rma_ref ?? latestRma.state;
-          evidence = `${u.serial} · OEM Ref ${latestRma.oem_rma_ref ?? 'PENDING'} → Replacement ${latestRma.replacement_serial ?? 'PENDING'}`;
+          evidence = `${u.serial} · OEM ref ${latestRma.oem_rma_ref ?? 'pending'} → replacement ${latestRma.replacement_serial ?? 'pending'}`;
         }
       } else if (phase === 'BURN_IN') {
         if (u.state === 'BURN_IN' || u.state === 'SPARE_AVAIL' || latestRma?.state === 'CLOSED_RESTOCKED') {
-          color = latestRma?.state === 'CLOSED_RESTOCKED' || u.state === 'SPARE_AVAIL'
-            ? 'var(--hs-verified)'
-            : 'var(--hs-warn)';
+          color =
+            latestRma?.state === 'CLOSED_RESTOCKED' || u.state === 'SPARE_AVAIL'
+              ? 'var(--hs-verified)'
+              : 'var(--hs-warn)';
           outcome = u.state;
-          evidence = `${u.serial} · Burn-in / Restock state ${u.state}`;
+          evidence = `${u.serial} · Burn-in / restock state ${u.state}`;
         }
       }
 
@@ -189,10 +189,8 @@ export function LineageRingsSvg({
           Lineage {lineageId} — {units.length} generations
         </title>
 
-        {/* Outer technical frame */}
-        <circle cx="110" cy="110" r="104" stroke="var(--hs-line)" stroke-width="1" />
+        <circle cx="110" cy="110" r="104" stroke="var(--hs-rule)" stroke-width="1" />
 
-        {/* Concentric generation phase arcs */}
         {segments.map((seg) => {
           const isSelected = selectedSegmentId === seg.id;
           return (
@@ -202,7 +200,6 @@ export function LineageRingsSvg({
               stroke={seg.color}
               stroke-width={isSelected ? '11' : '8'}
               stroke-linecap="butt"
-              style={{ cursor: onSelectSegment ? 'pointer' : 'default' }}
               data-lineage-seg={seg.id}
               onClick={() => onSelectSegment?.(seg)}
             >
@@ -211,16 +208,15 @@ export function LineageRingsSvg({
           );
         })}
 
-        {/* Center lineage disc */}
-        <circle cx="110" cy="110" r="24" fill="var(--hs-bg-0)" stroke="var(--hs-line-strong)" stroke-width="1.2" />
+        <circle cx="110" cy="110" r="24" fill="var(--hs-ground)" stroke="var(--hs-edge)" stroke-width="1.2" />
         <text
           x="110"
           y="108"
           text-anchor="middle"
-          fill="var(--hs-text-1)"
+          fill="var(--hs-ink-1)"
           font-family="IBM Plex Mono, monospace"
           font-size="8.5"
-          font-weight="600"
+          font-weight="500"
         >
           {lineageId.slice(0, 9)}
         </text>
@@ -228,17 +224,16 @@ export function LineageRingsSvg({
           x="110"
           y="119"
           text-anchor="middle"
-          fill="var(--hs-text-3)"
-          font-family="IBM Plex Mono, monospace"
-          font-size="7"
+          fill="var(--hs-ink-3)"
+          font-family="Instrument Sans, sans-serif"
+          font-size="8"
         >
-          {units.length} GEN
+          {units.length} gen
         </text>
 
-        {/* Outer LEMON x2 / x3 badge (`05` §6.5) */}
         {lemonLevel >= 2 && (
           <g transform="translate(142, 10)" data-testid="lemon-ring-badge">
-            <rect x="0" y="0" width="68" height="18" fill="var(--hs-bg-1)" stroke="var(--hs-fault)" stroke-width="1.2" />
+            <rect x="0" y="0" width="68" height="18" rx="3" fill="var(--hs-ground)" stroke="var(--hs-fault)" stroke-width="1.2" />
             <text
               x="34"
               y="12"
@@ -246,15 +241,15 @@ export function LineageRingsSvg({
               fill="var(--hs-fault)"
               font-family="IBM Plex Mono, monospace"
               font-size="9"
-              font-weight="600"
+              font-weight="500"
             >
-              LEMON ×{lemonLevel}
+              Lemon ×{lemonLevel}
             </text>
           </g>
         )}
       </svg>
-      <figcaption class="hs-meta">
-        LINEAGE {lineageId} · {units.length} GEN · CLICK RING SEGMENT FOR EVIDENCE
+      <figcaption class="hs-note">
+        Lineage <span class="hs-id">{lineageId}</span> · {units.length} gen · Click a ring segment for evidence
       </figcaption>
     </figure>
   );

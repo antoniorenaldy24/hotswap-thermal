@@ -1,6 +1,7 @@
 /**
- * Pure Rack Wall Binary Decoder, Geometry Engine, Filter Evaluator, Arrow Differ & Tilt Projector
- * (`05_UI_UX_REALTIME_DEMO.md` §6.3, §6.4, `UI-D4`, `UI-D5`, `UI-D6`).
+ * Pure Rack Wall Binary Decoder, Geometry Engine, Filter Evaluator, Arrow Differ,
+ * Viewport Clamper, Domain Hull Builder & Tilt Projector
+ * (`05_UI_UX_REALTIME_DEMO.md` v2.2 §6.3, §6.4, `UI-D4`, `UI-D5`, `UI-D6`, `UI-V2-05`).
  *
  * Zero DOM dependencies — 100% deterministically testable in Vitest.
  */
@@ -15,6 +16,7 @@ import {
   type SlotState,
 } from '../../../../src/contracts/enums';
 import type { PlannedAssignment } from '../../../../src/contracts/solver';
+import { formatCents } from '../../../../src/core/explain';
 import type { HallCageDock, HallViewResponse } from '../../../shared/apiTypes';
 
 export const CELL_SIZE = 12;
@@ -26,7 +28,7 @@ export const BAND_GAP_Y = 28;
 export const BAND_LABEL_GUTTER_X = 42;
 export const STAGE_PAD_TOP = 26;
 export const STAGE_PAD_BOTTOM = 24;
-export const DOCK_GUTTER_W = 148;
+export const DOCK_GUTTER_W = 112;
 
 export const UNPACK_SLOT_STATES: readonly SlotState[] = [
   'HEALTHY',
@@ -111,7 +113,6 @@ export interface RackWallLayout {
   worldWidth: number;
   worldHeight: number;
   bands: BandRect[];
-  /** Parallel Float32Arrays for cache-friendly <= 4 ms 2,048-cell canvas draw */
   cellX: Float32Array;
   cellY: Float32Array;
   dockAnchors: Map<string, DockAnchor>;
@@ -155,16 +156,12 @@ function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
-/**
- * Decodes `getHallView` 4-byte packed cells (`05` §6.3) into a fast indexed model.
- */
 export function decodeHallViewCells(view: HallViewResponse): DecodedHallModel {
   const rawBytes = decodeBase64ToBytes(view.cells);
   const count = Math.min(view.slotCount, Math.floor(rawBytes.length / 4));
   const cells = new Array<DecodedCell>(count);
   const slotIndexByPath = new Map<string, number>();
 
-  // Build rack lookup from compact `view.racks` when present; otherwise use canonical Profile S 4×8×8×8 layout
   const rackMetaByIdx = new Array<{
     row: string;
     rack: string;
@@ -297,9 +294,6 @@ export function decodeHallViewCells(view: HallViewResponse): DecodedHallModel {
   };
 }
 
-/**
- * Computes exact SSOT §6.3 spatial coordinates for all 2,048 GPUs + right-edge Cage Docks.
- */
 export function computeRackWallLayout(model: DecodedHallModel): RackWallLayout {
   const bandOrder: string[] = [];
   const bandRacks = new Map<string, string[]>();
@@ -372,7 +366,6 @@ export function computeRackWallLayout(model: DecodedHallModel): RackWallLayout {
     Math.max(0, bands.length - 1) * BAND_GAP_Y +
     STAGE_PAD_BOTTOM;
 
-  // Dock anchors on right edge: SPC-A..D aligned to bands 0..3, SPC-Z & OEM at lower right
   const dockX = racksRightEdge + 12;
   const dockAnchors = new Map<string, DockAnchor>();
   const rowSuffixMap: Record<string, number> = {
@@ -416,7 +409,73 @@ export function computeRackWallLayout(model: DecodedHallModel): RackWallLayout {
   };
 }
 
-/** O(N) fast hit-test in world coordinates (2,048 float comparisons < 0.03 ms). */
+/** Computes a single crisp hull bounding box per band for a hovered job domain (`UI-V2-05` §5.1). */
+export function computeDomainHullBounds(
+  model: DecodedHallModel,
+  layout: RackWallLayout,
+  domainId: string,
+): { rects: Array<{ x: number; y: number; w: number; h: number }>; slotCount: number } {
+  if (!domainId) return { rects: [], slotCount: 0 };
+  const byBand = new Map<string, { minX: number; minY: number; maxX: number; maxY: number }>();
+  let slotCount = 0;
+  for (let i = 0; i < model.slotCount; i++) {
+    const c = model.cells[i]!;
+    if (c.domainId !== domainId) continue;
+    slotCount++;
+    const x = layout.cellX[i]!;
+    const y = layout.cellY[i]!;
+    const cur = byBand.get(c.rowCode);
+    if (!cur) {
+      byBand.set(c.rowCode, { minX: x, minY: y, maxX: x + CELL_SIZE, maxY: y + CELL_SIZE });
+    } else {
+      if (x < cur.minX) cur.minX = x;
+      if (y < cur.minY) cur.minY = y;
+      if (x + CELL_SIZE > cur.maxX) cur.maxX = x + CELL_SIZE;
+      if (y + CELL_SIZE > cur.maxY) cur.maxY = y + CELL_SIZE;
+    }
+  }
+  const rects = [...byBand.values()].map((b) => ({
+    x: b.minX - 4,
+    y: b.minY - 4,
+    w: b.maxX - b.minX + 8,
+    h: b.maxY - b.minY + 8,
+  }));
+  return { rects, slotCount };
+}
+
+/** Computes a transform that focuses the full row band of a selected slot when stage < 560 px wide (`UI-V2-03/05`). */
+export function computeBandZoomTransform(
+  layout: RackWallLayout,
+  rowCode: string,
+  viewportW: number,
+  viewportH: number,
+): { scale: number; tx: number; ty: number } {
+  const band = layout.bands.find((b) => b.rowCode === rowCode) ?? layout.bands[0];
+  if (!band || band.racks.length === 0) {
+    return computeFitWallTransform(layout, viewportW, viewportH);
+  }
+  const bandW = layout.worldWidth;
+  const bandH = band.height + 44;
+  const scale = Math.max(0.55, Math.min(2.2, (viewportW - 16) / bandW, (viewportH - 24) / bandH));
+  const tx = Math.max(8, (viewportW - bandW * scale) * 0.5);
+  const ty = Math.max(12, (viewportH - band.height * scale) * 0.5 - band.y * scale);
+  return { scale, tx, ty };
+}
+
+/** Computes clean 1× fit-to-viewport transform (`Fit` button, drawer close, and post-Solve reset — `P0-4`). */
+export function computeFitWallTransform(
+  layout: RackWallLayout,
+  viewportW: number,
+  viewportH: number,
+): { scale: number; tx: number; ty: number } {
+  const availW = Math.max(200, viewportW - 16);
+  const availH = Math.max(160, viewportH - 16);
+  const scale = Math.max(0.38, Math.min(1.6, availW / layout.worldWidth, availH / layout.worldHeight));
+  const tx = Math.max(8, (viewportW - layout.worldWidth * scale) * 0.5);
+  const ty = Math.max(8, (viewportH - layout.worldHeight * scale) * 0.5);
+  return { scale, tx, ty };
+}
+
 export function hitTestRackWall(layout: RackWallLayout, wx: number, wy: number): number {
   const n = layout.cellX.length;
   for (let i = 0; i < n; i++) {
@@ -429,7 +488,6 @@ export function hitTestRackWall(layout: RackWallLayout, wx: number, wy: number):
   return -1;
 }
 
-/** Select all cell indices whose centers fall inside a world-space lasso box. */
 export function hitTestLassoRect(
   layout: RackWallLayout,
   x0: number,
@@ -453,13 +511,6 @@ export function hitTestLassoRect(
   return hits;
 }
 
-/**
- * Computes the exact Lowest Common Topology Prefix covering ALL selected slot paths (`B4`).
- * Example:
- * - `['H1.C1.R01.N01.G01', 'H1.C1.R01.N01.G04']` -> `'H1.C1.R01.N01'`
- * - `['H1.C1.R01.N01.G01', 'H1.C1.R02.N03.G02']` -> `'H1.C1'`
- * - `['H1.C1.R01.N01.G01', 'H1.C2.R09.N01.G01']` -> `'H1'`
- */
 export function computeCommonTopologyScope(slotPaths: readonly string[]): string | undefined {
   if (slotPaths.length === 0) return undefined;
   let shared = slotPaths[0]!.split('.');
@@ -486,7 +537,6 @@ export function isAnyFilterActive(f: RackWallFilters): boolean {
   );
 }
 
-/** Returns `1` for matching cells and `0` for dimmed (20% opacity) cells. */
 export function computeFilterMask(model: DecodedHallModel, f: RackWallFilters): Uint8Array {
   const mask = new Uint8Array(model.slotCount);
   if (!isAnyFilterActive(f)) {
@@ -520,18 +570,15 @@ export interface PlanArrowGeom {
   y0: number;
   x1: number;
   y1: number;
-  /** True when Greedy and Optimal picked a different source cage/kind for this fault */
   differs: boolean;
-  /** `greedyEdgeCents - optimalEdgeCents` (positive = Optimal saved money on this slot) */
   deltaSavingsCents: number;
-  /** Stagger animation index (0, 1, 2... sorted by |Δ| descending; -1 for unchanged arrows!) */
+  /** Guaranteed non-empty delta text for every differing assignment (`UI-V2-05` P0-4) */
+  deltaLabel: string;
+  /** True on the single largest |Δ| differing assignment (rendered larger per §5.3) */
+  isLargestDelta: boolean;
   staggerIndex: number;
 }
 
-/**
- * Computes Greedy vs Optimal arrow geometries with delta-only stagger ordering (`UI-D6` Beat 2).
- * Unchanged arrows receive `differs: false, staggerIndex: -1` so ONLY differing assignments move!
- */
 export function computePlanArrows(
   model: DecodedHallModel,
   layout: RackWallLayout,
@@ -550,7 +597,7 @@ export function computePlanArrows(
     const srcKey = a.kind === 'EXPEDITE_RMA' ? 'OEM' : (a.sourceCage ?? 'SPC-Z');
     const anchor = layout.dockAnchors.get(srcKey) ?? layout.dockAnchors.get('OEM') ?? {
       cageId: srcKey,
-      x: layout.worldWidth - DOCK_GUTTER_W + 24,
+      x: layout.worldWidth - 12,
       y: layout.worldHeight * 0.5,
     };
     const other = planKind === 'OPTIMAL' ? greedyBySlot.get(a.slotPath) : optBySlot.get(a.slotPath);
@@ -559,6 +606,11 @@ export function computePlanArrows(
     const optEdge = optBySlot.get(a.slotPath)?.edgeCostCents ?? a.edgeCostCents;
     const greedyEdge = greedyBySlot.get(a.slotPath)?.edgeCostCents ?? a.edgeCostCents;
     const deltaSavingsCents = greedyEdge - optEdge;
+    const deltaLabel = differs
+      ? deltaSavingsCents === 0
+        ? `${srcKey} vs ${otherSrc ?? 'greedy'}`
+        : `${deltaSavingsCents > 0 ? '−' : '+'}${formatCents(Math.abs(deltaSavingsCents))}`
+      : '';
 
     arrows.push({
       id: `${planKind}:${a.slotPath}`,
@@ -573,6 +625,8 @@ export function computePlanArrows(
       y1: layout.cellY[idx]! + half,
       differs,
       deltaSavingsCents,
+      deltaLabel,
+      isLargestDelta: false,
       staggerIndex: -1,
     });
   };
@@ -580,7 +634,6 @@ export function computePlanArrows(
   for (const a of greedyAssignments) pushArrow(a, 'GREEDY');
   for (const a of optimalAssignments) pushArrow(a, 'OPTIMAL');
 
-  // Sort differing slots by |deltaSavingsCents| descending so biggest wins animate first (`40 ms` stagger)
   const diffSlots = [...new Set(arrows.filter((a) => a.differs).map((a) => a.slotPath))];
   diffSlots.sort((sA, sB) => {
     const dA = Math.abs((greedyBySlot.get(sA)?.edgeCostCents ?? 0) - (optBySlot.get(sA)?.edgeCostCents ?? 0));
@@ -588,18 +641,32 @@ export function computePlanArrows(
     return dB - dA || sA.localeCompare(sB);
   });
   const slotStagger = new Map(diffSlots.map((sp, i) => [sp, i]));
+  const largestSlot = diffSlots[0] ?? null;
 
   for (const arr of arrows) {
     if (arr.differs) {
       arr.staggerIndex = slotStagger.get(arr.slotPath) ?? 0;
+      arr.isLargestDelta = arr.planKind === 'OPTIMAL' && arr.slotPath === largestSlot;
     }
   }
   return arrows;
 }
 
+function clampCoord(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+export interface BuiltArrowPath {
+  d: string;
+  midX: number;
+  midY: number;
+  bbox: { minX: number; minY: number; maxX: number; maxY: number };
+}
+
 /**
- * Shared 3D Hall-Tilt projection (`UI-D5`) using `DOMMatrix` when available (with identical
- * pure matrix math fallback) to elevate Optimal/Greedy parabolic arcs off the tilted wall plane.
+ * Shared Planar / 3D Hall-Tilt arrow path builder (`UI-D5`, `UI-V2-05` P0-4).
+ * Clamps ALL endpoints and control points strictly inside `[pad, viewportW - pad] × [pad, viewportH - pad]`
+ * so arcs NEVER escape the viewport into the command bar or legend!
  */
 export function buildArrowPath(
   arrow: PlanArrowGeom,
@@ -607,29 +674,39 @@ export function buildArrowPath(
   viewportH: number,
   transform: { scale: number; tx: number; ty: number },
   tilted: boolean,
-): { d: string; midX: number; midY: number } {
-  const sx0 = arrow.x0 * transform.scale + transform.tx;
-  const sy0 = arrow.y0 * transform.scale + transform.ty;
-  const sx1 = arrow.x1 * transform.scale + transform.tx;
-  const sy1 = arrow.y1 * transform.scale + transform.ty;
+): BuiltArrowPath {
+  const pad = 10;
+  const maxW = Math.max(pad * 2 + 1, viewportW - pad);
+  const maxH = Math.max(pad * 2 + 1, viewportH - pad);
+
+  const sx0 = clampCoord(arrow.x0 * transform.scale + transform.tx, pad, maxW);
+  const sy0 = clampCoord(arrow.y0 * transform.scale + transform.ty, pad, maxH);
+  const sx1 = clampCoord(arrow.x1 * transform.scale + transform.tx, pad, maxW);
+  const sy1 = clampCoord(arrow.y1 * transform.scale + transform.ty, pad, maxH);
 
   const dx = sx1 - sx0;
   const dy = sy1 - sy0;
   const dist = Math.hypot(dx, dy);
 
   if (!tilted) {
-    const lift = Math.min(90, Math.max(22, dist * 0.16));
+    const lift = Math.min(72, Math.max(18, dist * 0.14));
     const dir = arrow.planKind === 'OPTIMAL' ? -1 : 1;
-    const cx1 = sx0 + dx * 0.35;
-    const cy1 = sy0 + dy * 0.35 + dir * lift * 0.65;
-    const cx2 = sx0 + dx * 0.72;
-    const cy2 = sy0 + dy * 0.72 + dir * lift;
-    const midX = 0.125 * sx0 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * sx1;
-    const midY = 0.125 * sy0 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * sy1;
+    const cx1 = clampCoord(sx0 + dx * 0.35, pad, maxW);
+    const cy1 = clampCoord(sy0 + dy * 0.35 + dir * lift * 0.65, pad, maxH);
+    const cx2 = clampCoord(sx0 + dx * 0.72, pad, maxW);
+    const cy2 = clampCoord(sy0 + dy * 0.72 + dir * lift, pad, maxH);
+    const midX = clampCoord(0.125 * sx0 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * sx1, pad + 34, Math.max(pad + 34, maxW - 34));
+    const midY = clampCoord(0.125 * sy0 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * sy1, pad + 14, Math.max(pad + 14, maxH - 14));
     return {
       d: `M${sx0.toFixed(1)} ${sy0.toFixed(1)} C${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${sx1.toFixed(1)} ${sy1.toFixed(1)}`,
       midX,
       midY,
+      bbox: {
+        minX: Math.min(sx0, cx1, cx2, sx1),
+        minY: Math.min(sy0, cy1, cy2, sy1),
+        maxX: Math.max(sx0, cx1, cx2, sx1),
+        maxY: Math.max(sy0, cy1, cy2, sy1),
+      },
     };
   }
 
@@ -654,17 +731,29 @@ export function buildArrowPath(
     return { px: ox + rx * persp, py: oy + py3 * persp };
   };
 
-  const apexZ = Math.min(180, Math.max(55, dist * 0.28)) * (arrow.planKind === 'OPTIMAL' ? 1.15 : 0.72);
-  const p0 = project3D(sx0, sy0, 0);
-  const pMid = project3D((sx0 + sx1) * 0.5, (sy0 + sy1) * 0.5, apexZ);
-  const p1 = project3D(sx1, sy1, 0);
-  // Quadratic control point passing through pMid at t=0.5: Q = 2*pMid - 0.5*(p0 + p1)
-  const qx = 2 * pMid.px - 0.5 * (p0.px + p1.px);
-  const qy = 2 * pMid.py - 0.5 * (p0.py + p1.py);
+  const apexZ = Math.min(140, Math.max(45, dist * 0.24)) * (arrow.planKind === 'OPTIMAL' ? 1.12 : 0.72);
+  const rawP0 = project3D(sx0, sy0, 0);
+  const rawMid = project3D((sx0 + sx1) * 0.5, (sy0 + sy1) * 0.5, apexZ);
+  const rawP1 = project3D(sx1, sy1, 0);
+
+  const p0x = clampCoord(rawP0.px, pad, maxW);
+  const p0y = clampCoord(rawP0.py, pad, maxH);
+  const p1x = clampCoord(rawP1.px, pad, maxW);
+  const p1y = clampCoord(rawP1.py, pad, maxH);
+  const qx = clampCoord(2 * rawMid.px - 0.5 * (rawP0.px + rawP1.px), pad, maxW);
+  const qy = clampCoord(2 * rawMid.py - 0.5 * (rawP0.py + rawP1.py), pad, maxH);
+  const midX = clampCoord(0.25 * p0x + 0.5 * qx + 0.25 * p1x, pad + 34, Math.max(pad + 34, maxW - 34));
+  const midY = clampCoord(0.25 * p0y + 0.5 * qy + 0.25 * p1y, pad + 14, Math.max(pad + 14, maxH - 14));
 
   return {
-    d: `M${p0.px.toFixed(1)} ${p0.py.toFixed(1)} Q${qx.toFixed(1)} ${qy.toFixed(1)}, ${p1.px.toFixed(1)} ${p1.py.toFixed(1)}`,
-    midX: pMid.px,
-    midY: pMid.py,
+    d: `M${p0x.toFixed(1)} ${p0y.toFixed(1)} Q${qx.toFixed(1)} ${qy.toFixed(1)}, ${p1x.toFixed(1)} ${p1y.toFixed(1)}`,
+    midX,
+    midY,
+    bbox: {
+      minX: Math.min(p0x, qx, p1x),
+      minY: Math.min(p0y, qy, p1y),
+      maxX: Math.max(p0x, qx, p1x),
+      maxY: Math.max(p0y, qy, p1y),
+    },
   };
 }

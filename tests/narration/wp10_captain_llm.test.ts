@@ -358,6 +358,11 @@ describe('WP-10: `@forge/llm` Identifier-Masked Grounding, Cache & 429 Fallback 
     });
     expect(realLotCaptain.intent.input).toEqual({ lotId: 'LOT-H200-2609B' });
     expect(realLotCaptain.envelope?.ok).toBe(true);
+    // UI-V2-10: lot-health FactSheet includes status, 5.0% threshold & quarantinedLots, AND deduplicates factsUsed!
+    expect(realLotCaptain.markdown).toContain('QUARANTINED');
+    expect(realLotCaptain.markdown).toContain('LOT-H200-2609B');
+    expect(realLotCaptain.markdown).toContain('5.0%');
+    expect(new Set(realLotCaptain.factsUsed).size).toBe(realLotCaptain.factsUsed.length);
     const realLots = (realLotCaptain.envelope as { ok: true; data: { lots: Array<{ lotId: string; skuClass: string }> } }).data.lots;
     // B12 regression: exact lotId filtering (NOT all 8 lots!)
     expect(realLots).toHaveLength(1);
@@ -398,5 +403,33 @@ describe('WP-10: `@forge/llm` Identifier-Masked Grounding, Cache & 429 Fallback 
     // Jira keys (`OPS-1234`) do NOT misroute to `where-is-serial`
     expect(routeCaptainIntentDeterministic('Plan wave for OPS-1234 in H1.C2').tool).toBe('plan-wave');
     expect(routeCaptainIntentDeterministic('Plan optimal swap wave in H1.C2').tool).toBe('plan-wave');
+
+    // B4 regression: ALL 5 Captain UI starter prompts route deterministically to their exact intended tools,
+    // and "Which lots are quarantined and why?" returns LOT-H200-2609B, QUARANTINED, and 5.0% threshold!
+    expect(routeCaptainIntentDeterministic('Which lots are quarantined and why?').tool).toBe('lot-health');
+    expect(routeCaptainIntentDeterministic('Plan a certified swap wave and compare it with greedy').tool).toBe('plan-wave');
+    expect(
+      routeCaptainIntentDeterministic(
+        'Parse NVIDIA XID log: [184221.402] NVRM: Xid (PCI:0000:7b:00): 79, GPU has fallen off the bus.',
+      ).tool,
+    ).toBe('parse-nvidia-log');
+    expect(routeCaptainIntentDeterministic('Trace custody and RMA lineage for serial DEMO-H200-90008').tool).toBe(
+      'where-is-serial',
+    );
+    expect(routeCaptainIntentDeterministic('Commit the planned swap wave').tool).toBe('commit-wave');
+
+    const starterLotCaptain = await executeCaptainAsk({
+      db: db,
+      llm: null,
+      question: 'Which lots are quarantined and why?',
+      executeMcpTool: async (_tool, input) =>
+        lotHealth(input, { db: db, jira: fakeBrowseJira, kvs: seedKvs, prng }),
+    });
+    expect(starterLotCaptain.tool).toBe('lot-health');
+    expect(starterLotCaptain.markdown).toContain('LOT-H200-2609B');
+    expect(starterLotCaptain.markdown).toContain('QUARANTINED');
+    expect(starterLotCaptain.markdown).toContain('5.0%');
+    expect(starterLotCaptain.markdown).toContain('n_eff >= 5');
+    expect(new Set(starterLotCaptain.factsUsed).size).toBe(starterLotCaptain.factsUsed.length);
   });
 });

@@ -1,11 +1,15 @@
 /**
- * Sheet 3/5 — RMA Evidence Board & Beta-Binomial Bad-Lot Forest Plot (`05_UI_UX_REALTIME_DEMO.md` §6.6, F-08, F-18, F-19).
+ * Sheet 3/5 — Manufacturing Lots & RMA Evidence Board (`05_UI_UX_REALTIME_DEMO.md` v2.2 §6.6, UI-V2-08, F-08, F-18, F-19).
  *
- * Strictly adheres to SSOT:
- * - RMA board columns by `rma_case.state`. ZERO drag-and-drop — every transition is an explicit button with an evidence form
- *   (OEM RMA reference, `dcgmi diag -r 3 -j` burn-in JSON upload/paste, replacement serial + lot, or close reason).
- * - Beta-Binomial Manufacturing Lot Forest Plot (SVG): posterior mean point, 95% CrI horizontal whisker bar,
- *   vertical dashed threshold line `θ = 5%`, `k/n` label, INV-15 `ExplainPopover`, and Admin-only "Release (override)" requiring `reason >= 20 chars`.
+ * Carbon Sheet upgrades:
+ * - Forest plot leads FIRST above the fold (fixes P1-3 so `LOT-H200-2609B` is immediately visible without scrolling!).
+ * - Lots sorted descending by posterior mean (`QUARANTINED` first -> Row 1).
+ * - Plain-English data-driven headline summarizing quarantined lots directly above the forest plot.
+ * - Neutral dashed `--hs-ink-2` vertical threshold line `Quarantine threshold θ = 5.0%` (not vermilion).
+ * - Quarantined row highlighted with 3 px vermilion 95% CrI bar + 11 px dot; healthy lots quiet 1.5 px `--hs-ink-3`.
+ * - Full lot governance table wrapped in `<details class="hs-disclosure">` (`Show lot table`) with `hs-nowrap` IDs (fixes P2-5).
+ * - Empty RMA board collapses into one quiet line `No open RMA cases.` (fixes P1-3).
+ * - Zero drag-and-drop, zero cyan on non-certified badges, zero JSX `style={{}}` props!
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { LotHealthRow, RmaCaseRow, TabShellProps } from '../../../shared/apiTypes';
@@ -36,35 +40,35 @@ interface TransitionSpec {
 
 const ALLOWED_TRANSITIONS: Record<string, TransitionSpec[]> = {
   OPEN_BENCH: [
-    { event: 'BENCH_DIAG_PASS', label: 'Bench Pass (NTF)', needsBurnInPass: true },
-    { event: 'BENCH_DIAG_FAIL', label: 'Bench Fail → OEM', needsBurnInFail: true },
+    { event: 'BENCH_DIAG_PASS', label: 'Bench pass (NTF)', needsBurnInPass: true },
+    { event: 'BENCH_DIAG_FAIL', label: 'Bench fail → OEM', needsBurnInFail: true },
   ],
-  BENCH_PASS_NTF: [{ event: 'START_NTF_BURN_IN', label: 'Start NTF Burn-In' }],
+  BENCH_PASS_NTF: [{ event: 'START_NTF_BURN_IN', label: 'Start NTF burn-in' }],
   BENCH_FAIL: [
     { event: 'REQUEST_OEM_RMA', label: 'Request OEM RMA', needsOemRef: true },
-    { event: 'CLOSE_CREDIT', label: 'Close Credit', needsReason: true },
-    { event: 'CLOSE_SCRAP', label: 'Close Scrap', needsReason: true },
+    { event: 'CLOSE_CREDIT', label: 'Close credit', needsReason: true },
+    { event: 'CLOSE_SCRAP', label: 'Close scrap', needsReason: true },
   ],
   RMA_REQUESTED: [{ event: 'SHIP_TO_OEM', label: 'Ship to OEM' }],
   SHIPPED: [
-    { event: 'RECEIVE_REPLACEMENT', label: 'Receive Replacement', needsReplacement: true },
-    { event: 'CLOSE_CREDIT', label: 'Close Credit', needsReason: true },
-    { event: 'CLOSE_SCRAP', label: 'Close Scrap', needsReason: true },
+    { event: 'RECEIVE_REPLACEMENT', label: 'Receive replacement', needsReplacement: true },
+    { event: 'CLOSE_CREDIT', label: 'Close credit', needsReason: true },
+    { event: 'CLOSE_SCRAP', label: 'Close scrap', needsReason: true },
   ],
   REPLACEMENT_RECEIVED: [
-    { event: 'RESTOCK_REPLACEMENT', label: 'Restock Replacement', needsBurnInPass: true },
-    { event: 'REPLACEMENT_DOA_FAIL', label: 'Replacement DOA Fail', needsBurnInFail: true },
+    { event: 'RESTOCK_REPLACEMENT', label: 'Restock replacement', needsBurnInPass: true },
+    { event: 'REPLACEMENT_DOA_FAIL', label: 'Replacement DOA fail', needsBurnInFail: true },
   ],
 };
 
 const BOARD_COLUMNS: ReadonlyArray<{ id: string; title: string; states: string[] }> = [
-  { id: 'OPEN_BENCH', title: 'OPEN BENCH', states: ['OPEN_BENCH'] },
-  { id: 'BENCH_DECISION', title: 'BENCH DECISION', states: ['BENCH_PASS_NTF', 'BENCH_FAIL'] },
-  { id: 'OEM_IN_FLIGHT', title: 'OEM RMA / SHIPPED', states: ['RMA_REQUESTED', 'SHIPPED'] },
-  { id: 'REPLACEMENT_RECEIVED', title: 'REPLACEMENT BURN-IN', states: ['REPLACEMENT_RECEIVED'] },
+  { id: 'OPEN_BENCH', title: 'Open bench', states: ['OPEN_BENCH'] },
+  { id: 'BENCH_DECISION', title: 'Bench decision', states: ['BENCH_PASS_NTF', 'BENCH_FAIL'] },
+  { id: 'OEM_IN_FLIGHT', title: 'OEM RMA / shipped', states: ['RMA_REQUESTED', 'SHIPPED'] },
+  { id: 'REPLACEMENT_RECEIVED', title: 'Replacement burn-in', states: ['REPLACEMENT_RECEIVED'] },
   {
     id: 'CLOSED',
-    title: 'CLOSED',
+    title: 'Closed',
     states: ['CLOSED_NTF', 'CLOSED_RESTOCKED', 'CLOSED_CREDIT', 'CLOSED_SCRAPPED'],
   },
 ];
@@ -104,6 +108,42 @@ function formatAgeDays(ms: number): string {
   if (!ms) return '—';
   const hrs = Math.max(0, Math.floor((Date.now() - ms) / 3_600_000));
   return hrs < 48 ? `${hrs}h` : `${Math.floor(hrs / 24)}d`;
+}
+
+function formatLotStatusLabel(status: LotHealthRow['status']): string {
+  switch (status) {
+    case 'QUARANTINED':
+      return 'Quarantined';
+    case 'WATCH':
+      return 'Watch';
+    case 'RELEASED_OVERRIDE':
+      return 'Released (override)';
+    case 'INSUFFICIENT_N':
+      return 'Low sample';
+    default:
+      return 'OK';
+  }
+}
+
+function buildLotHeadline(lots: readonly LotHealthRow[]): string {
+  if (lots.length === 0) return 'No manufacturing lots tracked yet.';
+  const quarantined = lots.filter((l) => l.status === 'QUARANTINED');
+  if (quarantined.length === 0) {
+    const watch = lots.filter((l) => l.status === 'WATCH');
+    if (watch.length > 0) {
+      const top = watch[0]!;
+      const mean = (top.pMeanPpm / 10_000).toFixed(1);
+      return `No lots quarantined. ${watch.length} lot on watch: ${top.lotId} (${top.kFail} of ${top.nEff} failed, posterior mean ${mean}%).`;
+    }
+    return `All ${lots.length} tracked lots are below the 5.0% quarantine threshold.`;
+  }
+  const top = quarantined[0]!;
+  const mean = (top.pMeanPpm / 10_000).toFixed(1);
+  const lead =
+    quarantined.length === 1
+      ? '1 lot quarantined.'
+      : `${quarantined.length} lots quarantined.`;
+  return `${lead} ${top.lotId}: ${top.kFail} of ${top.nEff} failed, posterior mean ${mean}%. Even the low end of its 95% interval is above the 5.0% threshold.`;
 }
 
 export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRefreshFleet }: TabShellProps) {
@@ -146,7 +186,8 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
         if (typeof dlg.showModal === 'function') dlg.showModal();
         else dlg.setAttribute('open', '');
       } else if (!open && dlg.open) {
-        dlg.close();
+        if (typeof dlg.close === 'function') dlg.close();
+        else dlg.removeAttribute('open');
       }
     };
     syncDialog(transDialogRef.current, activeTransition !== null);
@@ -187,7 +228,6 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
       if (spec.needsOemRef) evidence.oemRmaRef = oemRmaRef.trim();
       if (spec.needsReplacement) evidence.replacementSerial = replacementSerial.trim().toUpperCase();
       if (spec.needsReason) evidence.reason = reason.trim();
-      // Burn-in verdict, level >= 3, remap failure, and soak elapsed are authoritatively verified from SQL (B3).
 
       const payload: Record<string, unknown> = {
         rmaId: rma.rma_id,
@@ -202,7 +242,7 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
         };
       }
       const res = await invokeResolver<{ from: string; to: string; lemonLevel: number }>('rmaTransition', payload);
-      setNotice(`RMA ${rma.rma_id.slice(0, 10)} transitioned ${res.from} → ${res.to} (Lemon level ${res.lemonLevel}).`);
+      setNotice(`RMA ${rma.rma_id.slice(0, 10)} moved ${res.from} → ${res.to} (Lemon level ${res.lemonLevel}).`);
       setActiveTransition(null);
       setOemRmaRef('');
       setReplacementSerial('');
@@ -273,44 +313,40 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
   };
 
   const skus = useMemo(() => [...new Set(lots.map((l) => l.skuClass))].sort(), [lots]);
-  const visibleLots = useMemo(
-    () => (skuFilter === 'ALL' ? lots : lots.filter((l) => l.skuClass === skuFilter)),
-    [lots, skuFilter],
-  );
+  const visibleLots = useMemo(() => {
+    const filtered = skuFilter === 'ALL' ? lots : lots.filter((l) => l.skuClass === skuFilter);
+    return filtered.slice().sort((a, b) => {
+      if (a.status === 'QUARANTINED' && b.status !== 'QUARANTINED') return -1;
+      if (b.status === 'QUARANTINED' && a.status !== 'QUARANTINED') return 1;
+      if (b.pMeanPpm !== a.pMeanPpm) return b.pMeanPpm - a.pMeanPpm;
+      return a.lotId.localeCompare(b.lotId);
+    });
+  }, [lots, skuFilter]);
+
+  const lotHeadline = useMemo(() => buildLotHeadline(visibleLots), [visibleLots]);
+  const topLot = visibleLots[0] ?? null;
 
   // Forest Plot Geometry
   const maxPct = useMemo(() => {
-    let hi = 12;
+    let hi = 20;
     for (const l of visibleLots) {
-      hi = Math.max(hi, (l.pHiPpm / 10_000) * 1.12);
+      hi = Math.max(hi, (l.pHiPpm / 10_000) * 1.15);
     }
-    return Math.min(100, Math.ceil(hi));
+    return Math.min(100, Math.ceil(hi / 5) * 5);
   }, [visibleLots]);
 
-  const plotW = 720;
-  const labelLeft = 175;
-  const labelRight = 215;
+  const plotW = 760;
+  const labelLeft = 176;
+  const labelRight = 232;
   const axisW = plotW - labelLeft - labelRight;
-  const rowH = 30;
-  const plotTop = 26;
-  const plotH = Math.max(80, plotTop + visibleLots.length * rowH + 24);
+  const rowH = 34;
+  const plotTop = 32;
+  const plotH = Math.max(96, plotTop + visibleLots.length * rowH + 28);
   const xForPct = (pct: number) => labelLeft + (Math.min(maxPct, Math.max(0, pct)) / maxPct) * axisW;
   const xTheta = xForPct(LOT_THRESHOLD_PCT);
 
   return (
-    <section class="hs-tab-scroll" aria-label="RMA Evidence Board and Bad-Lot Forest Plot" data-testid="rma-lots-tab">
-      <div class="hs-banner">
-        <div>
-          <div class="hs-meta">SHEET 3/5 · RMA EVIDENCE BOARD &amp; BETA-BINOMIAL LOT HEALTH</div>
-          <div class="hs-mono" style={{ fontSize: '13px', fontWeight: 600 }}>
-            HALL {hall} · {cases.length} RMA CASES · {lots.length} TRACKED LOTS
-          </div>
-        </div>
-        <button type="button" class="hs-btn" onClick={() => void loadData()} disabled={loading}>
-          Refresh
-        </button>
-      </div>
-
+    <section class="hs-tab-scroll" aria-label="Manufacturing lots and RMA evidence board" data-testid="rma-lots-tab">
       {error && (
         <div class="hs-portal-banner hs-portal-banner-fault" role="alert">
           {error}
@@ -322,234 +358,166 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
         </div>
       )}
 
-      {/* SECTION A: EVIDENCE-GATED RMA BOARD (NO DRAG-AND-DROP) */}
-      <div class="hs-section" data-testid="rma-evidence-board">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <h2 class="hs-section-title" style={{ margin: 0 }}>
-            RMA EVIDENCE BOARD
-          </h2>
-          <span class="hs-meta">
-            Drag-and-drop disabled — every transition requires explicit hardware/burn-in/OEM evidence
-          </span>
-        </div>
-
-        <div class="hs-kanban" style={{ marginTop: '8px' }}>
-          {BOARD_COLUMNS.map((col) => {
-            const colCases = cases.filter((c) => col.states.includes(c.state));
-            return (
-              <div key={col.id} class="hs-kanban-col" data-testid={`rma-col-${col.id}`}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span class="hs-meta" style={{ color: 'var(--hs-text-1)' }}>
-                    {col.title}
-                  </span>
-                  <span class="hs-chip">{colCases.length}</span>
-                </div>
-
-                {colCases.length === 0 ? (
-                  <div class="hs-meta" style={{ padding: '6px 0' }}>
-                    None
-                  </div>
-                ) : (
-                  colCases.map((c) => {
-                    const transitions = ALLOWED_TRANSITIONS[c.state] ?? [];
-                    return (
-                      <article
-                        key={c.rma_id}
-                        data-testid={`rma-card-${c.rma_id}`}
-                        style={{
-                          padding: '8px',
-                          background: 'var(--hs-bg-0)',
-                          border: '1px solid var(--hs-line-strong)',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '6px',
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
-                          <span class="hs-mono" style={{ fontSize: '11px', fontWeight: 600, color: 'var(--hs-optimal)' }}>
-                            {c.serial}
-                          </span>
-                          <span class="hs-meta">{formatAgeDays(c.opened_at)}</span>
-                        </div>
-                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                          <span class="hs-chip">{c.state}</span>
-                          <span class="hs-chip">
-                            {c.lineage_id} · G{c.generations ?? 1}
-                          </span>
-                          {Number(c.lemon_level ?? 0) >= 2 && (
-                            <span class="hs-chip hs-chip-fault">LEMON ×{c.lemon_level}</span>
-                          )}
-                          {c.oem_rma_ref && <span class="hs-chip hs-chip-opt">OEM {c.oem_rma_ref}</span>}
-                          {c.replacement_serial && <span class="hs-chip">→ {c.replacement_serial}</span>}
-                        </div>
-
-                        {canEdit && (transitions.length > 0 || c.state === 'OPEN_BENCH' || c.state === 'REPLACEMENT_RECEIVED') && (
-                          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '2px' }}>
-                            {(c.state === 'OPEN_BENCH' || c.state === 'REPLACEMENT_RECEIVED') && (
-                              <button
-                                type="button"
-                                class="hs-btn"
-                                disabled={busy}
-                                onClick={() => {
-                                  setBurnInTarget(c);
-                                  setBurnInJsonText(SAMPLE_DCGMI_PASS_JSON);
-                                }}
-                                data-testid={`btn-burnin-${c.rma_id}`}
-                              >
-                                Upload Burn-In
-                              </button>
-                            )}
-                            {transitions.map((tr) => (
-                              <button
-                                key={tr.event}
-                                type="button"
-                                class="hs-btn hs-btn-primary"
-                                disabled={busy}
-                                onClick={() => setActiveTransition({ rma: c, spec: tr })}
-                                data-testid={`btn-rma-${c.rma_id}-${tr.event}`}
-                              >
-                                {tr.label}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </article>
-                    );
-                  })
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* SECTION B: BETA-BINOMIAL LOT FOREST PLOT (SVG) + OVERRIDE TABLE */}
+      {/* SECTION 1 (HERO ABOVE THE FOLD): BETA-BINOMIAL LOT FOREST PLOT */}
       <div class="hs-section" data-testid="lot-forest-section">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <h2 class="hs-section-title" style={{ margin: 0 }}>
-            BETA-BINOMIAL MANUFACTURING LOT FOREST PLOT (95% CrI vs θ = 5.0%)
-          </h2>
-          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-            <label for="hs-lot-sku-filter" class="hs-meta">
-              SKU
-            </label>
-            <select
-              id="hs-lot-sku-filter"
-              class="hs-input"
-              value={skuFilter}
-              onChange={(e) => setSkuFilter((e.currentTarget as HTMLSelectElement).value)}
-            >
-              <option value="ALL">All SKUs</option>
-              {skus.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
+        <div class="hs-row-between hs-row-wrap">
+          <div class="hs-col-tight">
+            <h2 class="hs-title">Manufacturing lots</h2>
+            <span class="hs-note">
+              Hall {hall} · Beta-Binomial 95% credible intervals against θ = 5.0% quarantine threshold
+            </span>
           </div>
+          <div class="hs-row-wrap">
+            {skus.length > 0 && (
+              <div class="hs-row" role="group" aria-label="Filter lots by GPU SKU">
+                <button
+                  type="button"
+                  class="hs-filter-chip"
+                  aria-pressed={skuFilter === 'ALL' ? 'true' : 'false'}
+                  onClick={() => setSkuFilter('ALL')}
+                >
+                  All SKUs
+                </button>
+                {skus.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    class="hs-filter-chip"
+                    aria-pressed={skuFilter === s ? 'true' : 'false'}
+                    onClick={() => setSkuFilter(s)}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button type="button" class="hs-btn hs-btn-compact" onClick={() => void loadData()} disabled={loading}>
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        <div class="hs-row-between hs-row-wrap">
+          <p class="hs-forest-headline" data-testid="lot-forest-headline">
+            {lotHeadline}
+          </p>
+          {topLot && (
+            <ExplainPopover spec={topLot.explain} buttonLabel={`How ${topLot.lotId} posterior is computed`}>
+              <span class="hs-label hs-explain-dotted">How computed</span>
+            </ExplainPopover>
+          )}
         </div>
 
         {visibleLots.length === 0 ? (
-          <div class="hs-meta" style={{ marginTop: '8px' }}>
-            No manufacturing lots loaded.
-          </div>
+          <div class="hs-meta">No manufacturing lots loaded.</div>
         ) : (
           <>
-            <div style={{ overflowX: 'auto', marginTop: '8px' }}>
+            <div class="hs-scroll-x">
               <svg
-                width="100%"
+                class="hs-forest-svg"
                 viewBox={`0 0 ${plotW} ${plotH}`}
                 role="img"
                 aria-label="Beta-Binomial manufacturing lot failure rate forest plot"
                 data-testid="lot-forest-svg"
-                style={{ maxInlineSize: `${plotW}px`, display: 'block', background: 'var(--hs-bg-0)', border: '1px solid var(--hs-line)' }}
               >
-                <title>Beta-Binomial Posterior Failure Rate Forest Plot (θ = 5%)</title>
+                <title>Manufacturing lot posterior failure rate forest plot (θ = 5.0%)</title>
 
                 {/* Grid ticks */}
-                {[0, 5, 10, maxPct].map((tick) => {
-                  const tx = xForPct(tick);
-                  return (
-                    <g key={tick}>
-                      <line x1={tx} y1={plotTop - 6} x2={tx} y2={plotH - 18} stroke="var(--hs-line)" stroke-width="1" />
-                      <text
-                        x={tx}
-                        y={plotH - 5}
-                        text-anchor="middle"
-                        fill="var(--hs-text-3)"
-                        font-family="IBM Plex Mono, monospace"
-                        font-size="9"
-                      >
-                        {tick}%
-                      </text>
-                    </g>
-                  );
-                })}
+                {[0, 5, 10, 15, maxPct]
+                  .filter((v, idx, arr) => v <= maxPct && arr.indexOf(v) === idx)
+                  .map((tick) => {
+                    const tx = xForPct(tick);
+                    return (
+                      <g key={tick}>
+                        <line
+                          x1={tx}
+                          y1={plotTop - 6}
+                          x2={tx}
+                          y2={plotH - 22}
+                          stroke="var(--hs-rule)"
+                          stroke-width="1"
+                        />
+                        <text
+                          x={tx}
+                          y={plotH - 6}
+                          text-anchor="middle"
+                          fill="var(--hs-ink-3)"
+                          font-family="IBM Plex Mono, monospace"
+                          font-size="12"
+                        >
+                          {tick}%
+                        </text>
+                      </g>
+                    );
+                  })}
 
-                {/* Threshold vertical dashed line θ = 5% */}
+                {/* Neutral vertical dashed threshold θ = 5.0% */}
                 <line
                   x1={xTheta}
                   y1={plotTop - 10}
                   x2={xTheta}
-                  y2={plotH - 18}
-                  stroke="var(--hs-fault)"
-                  stroke-width="1.2"
+                  y2={plotH - 22}
+                  stroke="var(--hs-ink-2)"
+                  stroke-width="1.25"
                   stroke-dasharray="4 3"
                   data-testid="forest-theta-line"
                 />
                 <text
-                  x={xTheta + 4}
-                  y={14}
-                  fill="var(--hs-fault)"
-                  font-family="IBM Plex Mono, monospace"
-                  font-size="9"
-                  font-weight="600"
+                  x={xTheta + 6}
+                  y={16}
+                  fill="var(--hs-ink-2)"
+                  font-family="Instrument Sans, sans-serif"
+                  font-size="12"
+                  font-weight="500"
                 >
-                  θ = 5.0%
+                  Quarantine threshold θ = 5.0%
                 </text>
 
-                {/* Lot rows */}
+                {/* Lot rows (sorted desc by posterior mean, quarantined on row 1) */}
                 {visibleLots.map((lot, idx) => {
-                  const y = plotTop + idx * rowH + 14;
+                  const y = plotTop + idx * rowH + 16;
                   const loPct = lot.pLoPpm / 10_000;
                   const meanPct = lot.pMeanPpm / 10_000;
                   const hiPct = lot.pHiPpm / 10_000;
                   const xLo = xForPct(loPct);
                   const xMean = xForPct(meanPct);
                   const xHi = xForPct(hiPct);
-                  const color =
-                    lot.status === 'QUARANTINED'
-                      ? 'var(--hs-fault)'
-                      : lot.status === 'WATCH'
-                        ? 'var(--hs-warn)'
-                        : lot.status === 'RELEASED_OVERRIDE'
-                          ? 'var(--hs-optimal)'
-                          : 'var(--hs-text-2)';
+                  const isQuar = lot.status === 'QUARANTINED';
+                  const isWatch = lot.status === 'WATCH';
+                  const color = isQuar
+                    ? 'var(--hs-fault)'
+                    : isWatch
+                      ? 'var(--hs-warn)'
+                      : 'var(--hs-ink-3)';
+                  const barStrokeW = isQuar ? 3 : isWatch ? 2 : 1.5;
+                  const dotR = isQuar ? 5.5 : 3.5;
                   return (
                     <g key={`${lot.skuClass}:${lot.lotId}`} data-testid={`forest-row-${lot.lotId}`}>
                       <text
-                        x={8}
-                        y={y + 3}
-                        fill="var(--hs-text-1)"
+                        x={4}
+                        y={y + 4}
+                        fill={isQuar ? 'var(--hs-ink-1)' : 'var(--hs-ink-2)'}
                         font-family="IBM Plex Mono, monospace"
-                        font-size="10"
+                        font-size="12"
+                        font-weight={isQuar ? '600' : '400'}
                       >
-                        {lot.lotId} ({lot.skuClass.split('-')[0]})
+                        {lot.lotId}
                       </text>
                       {/* 95% CrI whisker bar */}
-                      <line x1={xLo} y1={y} x2={xHi} y2={y} stroke={color} stroke-width="2" />
-                      <line x1={xLo} y1={y - 4} x2={xLo} y2={y + 4} stroke={color} stroke-width="1.2" />
-                      <line x1={xHi} y1={y - 4} x2={xHi} y2={y + 4} stroke={color} stroke-width="1.2" />
+                      <line x1={xLo} y1={y} x2={xHi} y2={y} stroke={color} stroke-width={barStrokeW} />
+                      <line x1={xLo} y1={y - 4} x2={xLo} y2={y + 4} stroke={color} stroke-width="1.25" />
+                      <line x1={xHi} y1={y - 4} x2={xHi} y2={y + 4} stroke={color} stroke-width="1.25" />
                       {/* Posterior mean dot */}
-                      <circle cx={xMean} cy={y} r="4" fill={color} />
+                      <circle cx={xMean} cy={y} r={dotR} fill={color} />
                       <text
-                        x={labelLeft + axisW + 10}
-                        y={y + 3}
-                        fill="var(--hs-text-2)"
+                        x={labelLeft + axisW + 12}
+                        y={y + 4}
+                        fill={isQuar ? 'var(--hs-fault)' : 'var(--hs-ink-2)'}
                         font-family="IBM Plex Mono, monospace"
-                        font-size="9.5"
+                        font-size="12"
+                        font-weight={isQuar ? '600' : '400'}
                       >
-                        {lot.kFail}/{lot.nEff} · {meanPct.toFixed(1)}% [{lot.status}]
+                        {lot.kFail}/{lot.nEff} · {meanPct.toFixed(1)}% · {formatLotStatusLabel(lot.status)}
                       </text>
                     </g>
                   );
@@ -557,62 +525,158 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
               </svg>
             </div>
 
-            <table class="hs-table" style={{ marginTop: '8px' }}>
-              <thead>
-                <tr>
-                  <th scope="col">SKU</th>
-                  <th scope="col">Lot ID</th>
-                  <th scope="col">Posterior (k/n, Mean, 95% CrI)</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Explain</th>
-                  <th scope="col">Governance</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleLots.map((lot) => (
-                  <tr key={`${lot.skuClass}:${lot.lotId}`}>
-                    <td class="hs-mono">{lot.skuClass}</td>
-                    <td class="hs-mono">{lot.lotId}</td>
-                    <td class="hs-mono">{lot.display}</td>
-                    <td>
-                      <span
-                        class={`hs-chip ${
-                          lot.status === 'QUARANTINED'
-                            ? 'hs-chip-fault'
-                            : lot.status === 'WATCH'
-                              ? 'hs-chip-warn'
-                              : lot.status === 'RELEASED_OVERRIDE'
-                                ? 'hs-chip-opt'
-                                : 'hs-chip-ok'
-                        }`}
-                      >
-                        {lot.status}
-                      </span>
-                    </td>
-                    <td>
-                      <ExplainPopover spec={lot.explain} buttonLabel={`How lot ${lot.lotId} posterior is computed`} />
-                    </td>
-                    <td>
-                      {isAdmin && lot.status === 'QUARANTINED' && (
-                        <button
-                          type="button"
-                          class="hs-btn hs-btn-danger"
-                          disabled={busy}
-                          onClick={() => {
-                            setOverrideTarget(lot);
-                            setOverrideReason('');
-                          }}
-                          data-testid={`btn-override-lot-${lot.lotId}`}
-                        >
-                          Release (override)
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <details class="hs-disclosure" data-testid="lot-table-disclosure">
+              <summary>Show lot table ({visibleLots.length} lots)</summary>
+              <div class="hs-scroll-x hs-mt-2">
+                <table class="hs-table hs-table-dense">
+                  <thead>
+                    <tr>
+                      <th scope="col">SKU</th>
+                      <th scope="col">Lot ID</th>
+                      <th scope="col">Posterior (k/n, mean, 95% CrI)</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Formula</th>
+                      <th scope="col">Governance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleLots.map((lot) => (
+                      <tr key={`${lot.skuClass}:${lot.lotId}`}>
+                        <td class="hs-id hs-nowrap">{lot.skuClass}</td>
+                        <td class="hs-id hs-nowrap">{lot.lotId}</td>
+                        <td class="hs-id">{lot.display}</td>
+                        <td class="hs-nowrap">
+                          <span
+                            class={`hs-chip ${
+                              lot.status === 'QUARANTINED'
+                                ? 'hs-chip-fault'
+                                : lot.status === 'WATCH'
+                                  ? 'hs-chip-warn'
+                                  : lot.status === 'RELEASED_OVERRIDE'
+                                    ? 'hs-chip-ok'
+                                    : ''
+                            }`}
+                          >
+                            {formatLotStatusLabel(lot.status)}
+                          </span>
+                        </td>
+                        <td>
+                          <ExplainPopover spec={lot.explain} buttonLabel={`How lot ${lot.lotId} posterior is computed`}>
+                            <span class="hs-label hs-explain-dotted">How computed</span>
+                          </ExplainPopover>
+                        </td>
+                        <td>
+                          {isAdmin && lot.status === 'QUARANTINED' && (
+                            <button
+                              type="button"
+                              class="hs-btn hs-btn-compact hs-btn-danger"
+                              disabled={busy}
+                              onClick={() => {
+                                setOverrideTarget(lot);
+                                setOverrideReason('');
+                              }}
+                              data-testid={`btn-override-lot-${lot.lotId}`}
+                            >
+                              Release (override)
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
           </>
+        )}
+      </div>
+
+      {/* SECTION 2: EVIDENCE-GATED RMA BOARD (COLLAPSED WHEN EMPTY, ZERO DRAG-AND-DROP) */}
+      <div class="hs-section" data-testid="rma-evidence-board">
+        <div class="hs-row-between hs-row-wrap">
+          <h2 class="hs-section-title">RMA evidence board ({cases.length})</h2>
+          <span class="hs-note">
+            Every state transition requires explicit bench, burn-in, or OEM evidence. Drag-and-drop is disabled.
+          </span>
+        </div>
+
+        {cases.length === 0 ? (
+          <p class="hs-lead" data-testid="rma-empty-state">
+            No open RMA cases.
+          </p>
+        ) : (
+          <div class="hs-kanban">
+            {BOARD_COLUMNS.map((col) => {
+              const colCases = cases.filter((c) => col.states.includes(c.state));
+              return (
+                <div key={col.id} class="hs-kanban-col" data-testid={`rma-col-${col.id}`}>
+                  <div class="hs-row-between">
+                    <span class="hs-label hs-ink-1">{col.title}</span>
+                    <span class="hs-chip">{colCases.length}</span>
+                  </div>
+
+                  {colCases.length === 0 ? (
+                    <span class="hs-note">None</span>
+                  ) : (
+                    colCases.map((c) => {
+                      const transitions = ALLOWED_TRANSITIONS[c.state] ?? [];
+                      return (
+                        <article key={c.rma_id} class="hs-rma-card" data-testid={`rma-card-${c.rma_id}`}>
+                          <div class="hs-row-between">
+                            <span class="hs-id">{c.serial}</span>
+                            <span class="hs-note">{formatAgeDays(c.opened_at)}</span>
+                          </div>
+                          <div class="hs-row-wrap">
+                            <span class="hs-chip">{c.state}</span>
+                            <span class="hs-chip">
+                              {c.lineage_id} · G{c.generations ?? 1}
+                            </span>
+                            {Number(c.lemon_level ?? 0) >= 2 && (
+                              <span class="hs-chip hs-chip-fault">Lemon ×{c.lemon_level}</span>
+                            )}
+                            {c.oem_rma_ref && <span class="hs-chip">OEM {c.oem_rma_ref}</span>}
+                            {c.replacement_serial && <span class="hs-chip">→ {c.replacement_serial}</span>}
+                          </div>
+
+                          {canEdit &&
+                            (transitions.length > 0 || c.state === 'OPEN_BENCH' || c.state === 'REPLACEMENT_RECEIVED') && (
+                              <div class="hs-row-wrap">
+                                {(c.state === 'OPEN_BENCH' || c.state === 'REPLACEMENT_RECEIVED') && (
+                                  <button
+                                    type="button"
+                                    class="hs-btn hs-btn-compact"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setBurnInTarget(c);
+                                      setBurnInJsonText(SAMPLE_DCGMI_PASS_JSON);
+                                    }}
+                                    data-testid={`btn-burnin-${c.rma_id}`}
+                                  >
+                                    Upload burn-in
+                                  </button>
+                                )}
+                                {transitions.map((tr) => (
+                                  <button
+                                    key={tr.event}
+                                    type="button"
+                                    class="hs-btn hs-btn-compact hs-btn-primary"
+                                    disabled={busy}
+                                    onClick={() => setActiveTransition({ rma: c, spec: tr })}
+                                    data-testid={`btn-rma-${c.rma_id}-${tr.event}`}
+                                  >
+                                    {tr.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                        </article>
+                      );
+                    })
+                  )}
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
 
@@ -629,26 +693,25 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
         >
           <form onSubmit={(e) => void submitTransition(e)}>
             <div class="hs-dialog-head">
-              <div id="hs-rma-trans-title" class="hs-meta" style={{ color: 'var(--hs-text-1)' }}>
+              <h2 id="hs-rma-trans-title" class="hs-section-title">
                 {activeTransition.spec.label} — {activeTransition.rma.serial}
-              </div>
-              <button type="button" class="hs-btn" onClick={() => setActiveTransition(null)}>
+              </h2>
+              <button type="button" class="hs-btn hs-btn-compact" onClick={() => setActiveTransition(null)}>
                 Cancel
               </button>
             </div>
-            <div class="hs-dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div class="hs-dialog-body hs-col">
               {activeTransition.spec.needsOemRef && (
-                <div>
-                  <label for="hs-oem-ref" class="hs-meta">
-                    OEM RMA REFERENCE (REQUIRED)
+                <div class="hs-col-tight">
+                  <label for="hs-oem-ref" class="hs-label">
+                    OEM RMA reference (required)
                   </label>
                   <input
                     id="hs-oem-ref"
                     type="text"
                     required
-                    class="hs-input"
-                    style={{ width: '100%' }}
-                    placeholder="e.g. NV-RMA-2026-88412"
+                    class="hs-input hs-w-full"
+                    placeholder="NV-RMA-2026-88412"
                     value={oemRmaRef}
                     onInput={(e) => setOemRmaRef((e.currentTarget as HTMLInputElement).value)}
                   />
@@ -657,46 +720,43 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
 
               {activeTransition.spec.needsReplacement && (
                 <>
-                  <div>
-                    <label for="hs-rep-sn" class="hs-meta">
-                      REPLACEMENT SERIAL (INHERITS LINEAGE {activeTransition.rma.lineage_id})
+                  <div class="hs-col-tight">
+                    <label for="hs-rep-sn" class="hs-label">
+                      Replacement serial (inherits lineage {activeTransition.rma.lineage_id})
                     </label>
                     <input
                       id="hs-rep-sn"
                       type="text"
                       required
-                      class="hs-input"
-                      style={{ width: '100%' }}
+                      class="hs-input hs-w-full"
                       placeholder="SN-H100-R9901"
                       value={replacementSerial}
                       onInput={(e) => setReplacementSerial((e.currentTarget as HTMLInputElement).value)}
                     />
                   </div>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <div style={{ flex: 1 }}>
-                      <label for="hs-rep-lot" class="hs-meta">
-                        REPLACEMENT LOT ID
+                  <div class="hs-grid-2">
+                    <div class="hs-col-tight">
+                      <label for="hs-rep-lot" class="hs-label">
+                        Replacement lot ID
                       </label>
                       <input
                         id="hs-rep-lot"
                         type="text"
                         required
-                        class="hs-input"
-                        style={{ width: '100%' }}
+                        class="hs-input hs-w-full"
                         value={replacementLotId}
                         onInput={(e) => setReplacementLotId((e.currentTarget as HTMLInputElement).value)}
                       />
                     </div>
-                    <div style={{ flex: 1 }}>
-                      <label for="hs-rep-cage" class="hs-meta">
-                        RECEIVING CAGE ID
+                    <div class="hs-col-tight">
+                      <label for="hs-rep-cage" class="hs-label">
+                        Receiving cage ID
                       </label>
                       <input
                         id="hs-rep-cage"
                         type="text"
                         required
-                        class="hs-input"
-                        style={{ width: '100%' }}
+                        class="hs-input hs-w-full"
                         value={targetCageId}
                         onInput={(e) => setTargetCageId((e.currentTarget as HTMLInputElement).value)}
                       />
@@ -706,16 +766,15 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
               )}
 
               {activeTransition.spec.needsReason && (
-                <div>
-                  <label for="hs-rma-reason" class="hs-meta">
-                    AUDIT REASON (REQUIRED)
+                <div class="hs-col-tight">
+                  <label for="hs-rma-reason" class="hs-label">
+                    Audit reason (required)
                   </label>
                   <textarea
                     id="hs-rma-reason"
                     required
                     rows={3}
-                    class="hs-input"
-                    style={{ width: '100%' }}
+                    class="hs-textarea"
                     value={reason}
                     onInput={(e) => setReason((e.currentTarget as HTMLTextAreaElement).value)}
                   />
@@ -724,15 +783,15 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
 
               {(activeTransition.spec.needsBurnInPass || activeTransition.spec.needsBurnInFail) && (
                 <div class="hs-portal-section">
-                  <span class="hs-meta">AUTHORITATIVE SERVER GUARD</span>
-                  <span style={{ fontSize: '11px', color: 'var(--hs-text-2)' }}>
-                    The server verifies the recorded <code>dcgmi diag -r 3 -j</code> burn-in verdict, remap flags, and
-                    soak window directly from SQL. Use &ldquo;Upload Burn-In&rdquo; first if not yet recorded.
+                  <span class="hs-label hs-ink-1">Server burn-in guard</span>
+                  <span class="hs-note">
+                    The server verifies the recorded dcgmi diag level 3 verdict, row-remap flags, and soak window
+                    directly from SQL. Upload a burn-in JSON first if not yet recorded.
                   </span>
                 </div>
               )}
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <div class="hs-row hs-btn-end">
                 <button type="submit" class="hs-btn hs-btn-primary" disabled={busy} data-testid="btn-confirm-rma-transition">
                   {busy ? 'Submitting…' : `Confirm ${activeTransition.spec.label}`}
                 </button>
@@ -755,54 +814,51 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
         >
           <form onSubmit={(e) => void submitBurnIn(e)}>
             <div class="hs-dialog-head">
-              <div id="hs-burnin-title" class="hs-meta" style={{ color: 'var(--hs-text-1)' }}>
-                UPLOAD BURN-IN (`dcgmi diag -r 3 -j`) — {burnInTarget.replacement_serial || burnInTarget.serial}
-              </div>
-              <button type="button" class="hs-btn" onClick={() => setBurnInTarget(null)}>
+              <h2 id="hs-burnin-title" class="hs-section-title">
+                Upload burn-in (dcgmi diag -r 3 -j) — {burnInTarget.replacement_serial || burnInTarget.serial}
+              </h2>
+              <button type="button" class="hs-btn hs-btn-compact" onClick={() => setBurnInTarget(null)}>
                 Cancel
               </button>
             </div>
-            <div class="hs-dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <label for="hs-burnin-file" class="hs-meta">
-                  LOAD JSON FILE
+            <div class="hs-dialog-body hs-col">
+              <div class="hs-row-wrap">
+                <label class="hs-file-label">
+                  Load JSON file…
+                  <input
+                    id="hs-burnin-file"
+                    type="file"
+                    accept=".json,.txt"
+                    class="hs-sr-only"
+                    onChange={(e) => {
+                      const file = (e.currentTarget as HTMLInputElement).files?.[0];
+                      if (file) void file.text().then((t) => setBurnInJsonText(t));
+                    }}
+                  />
                 </label>
-                <input
-                  id="hs-burnin-file"
-                  type="file"
-                  accept=".json,.txt"
-                  onChange={(e) => {
-                    const file = (e.currentTarget as HTMLInputElement).files?.[0];
-                    if (file) {
-                      void file.text().then((t) => setBurnInJsonText(t));
-                    }
-                  }}
-                />
-                <label for="hs-burnin-hrs" class="hs-meta">
-                  SOAK HOURS
+                <label for="hs-burnin-hrs" class="hs-label">
+                  Soak hours
                 </label>
                 <input
                   id="hs-burnin-hrs"
                   type="number"
                   min={0}
                   max={168}
-                  class="hs-input"
-                  style={{ width: '70px' }}
+                  class="hs-input hs-input-num"
                   value={burnInHoursAgo}
                   onInput={(e) => setBurnInHoursAgo((e.currentTarget as HTMLInputElement).value)}
                 />
               </div>
               <textarea
                 aria-label="dcgmi diag JSON payload"
-                rows={12}
-                class="hs-input"
-                style={{ width: '100%' }}
+                rows={10}
+                class="hs-textarea"
                 value={burnInJsonText}
                 onInput={(e) => setBurnInJsonText((e.currentTarget as HTMLTextAreaElement).value)}
               />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <div class="hs-row hs-btn-end">
                 <button type="submit" class="hs-btn hs-btn-primary" disabled={busy} data-testid="btn-submit-burnin">
-                  {busy ? 'Evaluating…' : 'Record Burn-In Result'}
+                  {busy ? 'Evaluating…' : 'Record burn-in result'}
                 </button>
               </div>
             </div>
@@ -823,39 +879,38 @@ export default function RmaLotsTab({ hall, canEdit = true, isAdmin = false, onRe
         >
           <form onSubmit={(e) => void submitLotOverride(e)}>
             <div class="hs-dialog-head">
-              <div id="hs-lot-override-title" class="hs-meta" style={{ color: 'var(--hs-fault)' }}>
-                ADMIN LOT QUARANTINE OVERRIDE — {overrideTarget.lotId} ({overrideTarget.skuClass})
-              </div>
-              <button type="button" class="hs-btn" onClick={() => setOverrideTarget(null)}>
+              <h2 id="hs-lot-override-title" class="hs-section-title hs-text-fault">
+                Release quarantined lot — {overrideTarget.lotId} ({overrideTarget.skuClass})
+              </h2>
+              <button type="button" class="hs-btn hs-btn-compact" onClick={() => setOverrideTarget(null)}>
                 Cancel
               </button>
             </div>
-            <div class="hs-dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <p class="hs-meta" style={{ margin: 0 }}>
-                Releasing a quarantined manufacturing lot re-enables its spares for MCF assignment and writes an
-                immutable audit entry. Minimum 20 characters required.
+            <div class="hs-dialog-body hs-col">
+              <p class="hs-lead">
+                Releasing a quarantined manufacturing lot re-enables its spares for planning and writes an immutable audit
+                entry. Minimum 20 characters required.
               </p>
-              <label for="hs-lot-override-reason" class="hs-meta">
-                OVERRIDE JUSTIFICATION ({overrideReason.trim().length}/20 MIN)
+              <label for="hs-lot-override-reason" class="hs-label">
+                Override justification ({overrideReason.trim().length} of 20 minimum)
               </label>
               <textarea
                 id="hs-lot-override-reason"
                 rows={4}
                 required
                 minLength={20}
-                class="hs-input"
-                style={{ width: '100%' }}
+                class="hs-textarea"
                 value={overrideReason}
                 onInput={(e) => setOverrideReason((e.currentTarget as HTMLTextAreaElement).value)}
               />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <div class="hs-row hs-btn-end">
                 <button
                   type="submit"
                   class="hs-btn hs-btn-danger"
                   disabled={busy || overrideReason.trim().length < 20}
                   data-testid="btn-confirm-lot-override"
                 >
-                  {busy ? 'Releasing…' : 'Release Lot (Override)'}
+                  {busy ? 'Releasing…' : 'Release lot (override)'}
                 </button>
               </div>
             </div>

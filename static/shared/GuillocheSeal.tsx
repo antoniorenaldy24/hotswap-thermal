@@ -1,10 +1,17 @@
 /**
- * Signature Guilloche Security-Printed Certificate Seal Component (`05` §6.0 UI-D7).
+ * Signature Guilloche Security-Printed Certificate Seal Component (`05` v2.2 §6.0 UI-D7, UI-V2-07 §5.4).
  *
  * Reused across:
- * - Dual Certificate Drawer (`size="full"`, 188px)
- * - Jira Issue Panel badge (`size="compact"`, 72px)
- * - Mobile JSM Portal header (`size="mini"`, 40px)
+ * - Dual Certificate Drawer (`size="full"`, 220 px, unboxed security print)
+ * - Swap Waves hero (`size="medium"`, 96 px)
+ * - Jira Issue Panel badge (`size="compact"`, 56 px)
+ * - Mobile JSM Portal header (`size="mini"`, 40 px)
+ *
+ * Geometry guarantees (`UI-V2-07`):
+ * - Center medallion (`r=26`) holds ONLY the path-drawn `✓` / `×` / `%` with >= 8 px clearance from
+ *   the innermost rosette ring (`r >= 38`). `L1 · L2` and `sha8` sit cleanly below in the caption.
+ * - Violating segments displace outward by 3 px in vermilion during Tamper Test via SVG `transform`
+ *   (zero JSX `style={{}}` props).
  */
 import { useMemo } from 'preact/hooks';
 import { generateGuillocheGeometry, GUILLOCHE_SEGMENTS } from './guilloche';
@@ -21,12 +28,13 @@ export interface GuillocheSealProps {
   residualArcsChecked?: number;
   maxViolation?: number;
   elapsedMs?: number | null;
-  size?: 'full' | 'compact' | 'mini';
+  size?: 'full' | 'medium' | 'compact' | 'mini';
 }
 
-const SIZE_PX: Record<'full' | 'compact' | 'mini', number> = {
-  full: 188,
-  compact: 72,
+const SIZE_PX: Record<'full' | 'medium' | 'compact' | 'mini', number> = {
+  full: 220,
+  medium: 96,
+  compact: 56,
   mini: 40,
 };
 
@@ -70,48 +78,49 @@ export function GuillocheSeal({
         aria-label={ariaSummary}
       >
         <title>{ariaSummary}</title>
-        {/* Outer security plate ring */}
-        <circle cx="100" cy="100" r="95" stroke="var(--hs-line-strong)" stroke-width="1" />
-        <circle cx="100" cy="100" r="91" stroke="var(--hs-line)" stroke-width="0.75" />
+        {/* Outer security plate rings (0.75px outer, 1px inner) */}
+        <circle cx="100" cy="100" r="95" stroke="var(--hs-edge)" stroke-width="0.75" />
+        <circle cx="100" cy="100" r="91" stroke="var(--hs-rule)" stroke-width="0.75" />
 
         {/* 72 hash-keyed vernier ticks */}
         <path
           d={geom.vernierTicksPath}
-          stroke={isFractured ? 'var(--hs-fault)' : 'var(--hs-text-3)'}
-          stroke-width={size === 'mini' ? '1.4' : '0.9'}
+          stroke={isFractured ? 'var(--hs-fault)' : 'var(--hs-ink-3)'}
+          stroke-width={size === 'mini' ? '1.4' : '0.75'}
+          opacity="0.7"
         />
 
-        {/* 24 residual-arc verification segments (draw-in on Worker progress; fracture on Tamper) */}
+        {/* 24 residual-arc verification segments (draw-in on Worker progress; 3px outward red fracture on Tamper) */}
         <g data-testid="guilloche-segments">
           {geom.segments.map((seg) => {
             const isViolating = isFractured && Boolean(violatingBuckets?.has(seg.index));
             const isDrawn = seg.index < activeSegments || isViolating;
-            const tx = isViolating ? seg.dx * 7 : 0;
-            const ty = isViolating ? seg.dy * 7 : 0;
+            const tx = isViolating ? +(seg.dx * 3.5).toFixed(2) : 0;
+            const ty = isViolating ? +(seg.dy * 3.5).toFixed(2) : 0;
             const segStroke = isViolating
               ? 'var(--hs-fault)'
               : isDrawn
                 ? 'var(--hs-optimal)'
-                : 'var(--hs-line)';
+                : 'var(--hs-rule)';
             return (
               <g
                 key={seg.index}
                 class="hs-seal-seg"
                 data-segment={seg.index}
                 data-fractured={isViolating ? 'true' : 'false'}
-                style={tx !== 0 || ty !== 0 ? { transform: `translate(${tx}px, ${ty}px)` } : undefined}
+                transform={tx !== 0 || ty !== 0 ? `translate(${tx}, ${ty})` : undefined}
               >
                 <path
                   d={seg.outerArcPath}
                   stroke={segStroke}
-                  stroke-width={isViolating ? '3.5' : size === 'mini' ? '3.2' : '2.2'}
+                  stroke-width={isViolating ? '3.2' : size === 'mini' ? '3.0' : '1.8'}
                   stroke-linecap="butt"
                 />
                 {size !== 'mini' && (
                   <path
                     d={seg.innerArcPath}
-                    stroke={isViolating ? 'var(--hs-fault)' : isDrawn ? 'var(--hs-line-strong)' : 'var(--hs-line)'}
-                    stroke-width={isViolating ? '1.8' : '1'}
+                    stroke={isViolating ? 'var(--hs-fault)' : isDrawn ? 'var(--hs-edge)' : 'var(--hs-rule)'}
+                    stroke-width={isViolating ? '1.6' : '0.9'}
                     stroke-linecap="butt"
                   />
                 )}
@@ -120,37 +129,37 @@ export function GuillocheSeal({
           })}
         </g>
 
-        {/* Three concentric interwoven guilloche rosettes */}
+        {/* Three concentric interwoven security-print guilloche rosettes (stepped cyan opacity) */}
         <path
           d={geom.rosetteOuterPath}
           stroke={primaryStroke}
-          stroke-width={size === 'mini' ? '1.8' : '1.05'}
-          opacity={status === 'VERIFYING' ? 0.35 + clampedProgress * 0.65 : 0.92}
+          stroke-width={size === 'mini' ? '1.6' : '0.75'}
+          opacity={status === 'VERIFYING' ? 0.35 + clampedProgress * 0.6 : 0.9}
         />
         {size !== 'mini' && (
           <>
             <path
               d={geom.rosetteMidPath}
-              stroke={isFractured ? 'var(--hs-warn)' : 'var(--hs-text-2)'}
+              stroke={isFractured ? 'var(--hs-fault)' : 'var(--hs-optimal)'}
               stroke-width="0.85"
-              opacity={status === 'VERIFYING' ? 0.25 + clampedProgress * 0.55 : 0.7}
+              opacity={status === 'VERIFYING' ? 0.2 + clampedProgress * 0.45 : 0.55}
             />
             <path
               d={geom.rosetteInnerPath}
               stroke={primaryStroke}
-              stroke-width="0.8"
-              opacity={status === 'VERIFYING' ? 0.2 + clampedProgress * 0.7 : 0.78}
+              stroke-width="1"
+              opacity={status === 'VERIFYING' ? 0.25 + clampedProgress * 0.6 : 0.72}
             />
           </>
         )}
 
-        {/* Center proof medallion */}
-        <circle cx="100" cy="100" r="24" fill="var(--hs-bg-0)" stroke={primaryStroke} stroke-width="1.25" />
+        {/* Center proof medallion: clear >= 8px buffer around path glyph (no cramped inner text!) */}
+        <circle cx="100" cy="100" r="24" fill="var(--hs-ground)" stroke={primaryStroke} stroke-width="1" />
         {isFractured ? (
           <path
-            d="M91 91 L109 109 M109 91 L91 109"
+            d="M92 92 L108 108 M108 92 L92 108"
             stroke="var(--hs-fault)"
-            stroke-width="2.4"
+            stroke-width="2.2"
             stroke-linecap="square"
           />
         ) : status === 'VERIFYING' ? (
@@ -161,56 +170,33 @@ export function GuillocheSeal({
             fill="var(--hs-optimal)"
             font-family="IBM Plex Mono, monospace"
             font-size="11"
-            font-weight="600"
+            font-weight="500"
           >
             {Math.round(clampedProgress * 100)}%
           </text>
         ) : (
           <path
-            d="M90 101 L97 108 L111 92"
+            d="M91 101 L97 107 L110 93"
             stroke="var(--hs-optimal)"
-            stroke-width="2.4"
+            stroke-width="2.2"
             stroke-linecap="square"
             stroke-linejoin="miter"
           />
         )}
-
-        {/* Micro-engraved sha8 & L1/L2 stamp on full seal */}
-        {size === 'full' && (
-          <>
-            <text
-              x="100"
-              y="119"
-              text-anchor="middle"
-              fill="var(--hs-text-2)"
-              font-family="IBM Plex Mono, monospace"
-              font-size="7.5"
-              letter-spacing="1.1"
-            >
-              {geom.sha8.toUpperCase()}
-            </text>
-            <text
-              x="100"
-              y="84"
-              text-anchor="middle"
-              fill="var(--hs-text-3)"
-              font-family="IBM Plex Mono, monospace"
-              font-size="6.5"
-              letter-spacing="1.2"
-            >
-              L1·L2
-            </text>
-          </>
-        )}
       </svg>
 
       {size === 'full' && (
-        <figcaption class="hs-meta">
-          {isFractured
-            ? `TAMPER BREACH · maxViolation=${maxViolation.toLocaleString()} · sha8:${geom.sha8}`
-            : status === 'VERIFYING'
-              ? `CHECKING RESIDUAL ARCS… ${residualArcsChecked?.toLocaleString() ?? 0}`
-              : `DUAL PROOF SEAL · ${(residualArcsChecked ?? 0).toLocaleString()} ARCS${elapsedMs != null ? ` · ${elapsedMs}ms` : ''} · sha8:${geom.sha8}`}
+        <figcaption class="hs-col-tight hs-mt-1">
+          <span class="hs-label">
+            {isFractured
+              ? `maxViolation ${maxViolation.toLocaleString()} — certificate no longer holds`
+              : status === 'VERIFYING'
+                ? `Checking residual arcs (${(residualArcsChecked ?? 0).toLocaleString()})`
+                : `Checked ${(residualArcsChecked ?? 0).toLocaleString()} arcs${elapsedMs != null ? ` in ${elapsedMs} ms` : ''}`}
+          </span>
+          <span class="hs-id hs-ink-2">
+            L1 · L2 · sha8 {geom.sha8}
+          </span>
         </figcaption>
       )}
     </figure>

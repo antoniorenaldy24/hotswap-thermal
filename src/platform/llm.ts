@@ -9,7 +9,7 @@ import { LLM_BACKOFF_KEY, LLM_MODEL_CACHE_KEY, type KvsPort } from './kvs';
 
 export const MODEL_FAMILY_PREFERENCE = ['sonnet', 'haiku', 'opus'] as const;
 export const MODEL_CACHE_TTL_MS = 3_600_000; // 1 hour (`04` §5.7)
-export const DEFAULT_LLM_MAX_TOKENS = 1200; // `04` §5.7
+export const DEFAULT_LLM_MAX_TOKENS = 1800; // `04` §5.7 + `UI-V2-10` prevent mid-sentence truncation
 export const DEFAULT_LLM_429_BACKOFF_MS = 60_000;
 
 export interface LlmModelEntry {

@@ -2,11 +2,13 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import { noAsAppInMcpRule } from './eslint-rules/no-asapp-in-mcp.js';
 import { noRawSqlInterpRule } from './eslint-rules/no-raw-sql-interp.js';
+import { noStylePropRule } from './eslint-rules/no-style-prop.js';
 
 const hotswapPlugin = {
   rules: {
     'no-asapp-in-mcp': noAsAppInMcpRule,
     'no-raw-sql-interp': noRawSqlInterpRule,
+    'no-style-prop': noStylePropRule,
   },
 };
 
@@ -25,6 +27,16 @@ export default [
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       '@typescript-eslint/no-explicit-any': 'error',
       'hotswap/no-raw-sql-interp': 'error',
+    },
+  },
+  // UI-V2-02: Zero JSX style prop in Custom UI components (enforced as error)
+  {
+    files: ['static/**/*.tsx'],
+    plugins: {
+      hotswap: hotswapPlugin,
+    },
+    rules: {
+      'hotswap/no-style-prop': 'error',
     },
   },
   // INV-01: Zero external fetch anywhere in src/** or static/** (Jira calls use requestJira only inside src/platform/jira/**)

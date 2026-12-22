@@ -1,19 +1,24 @@
 /**
- * HOTSWAP-THERMAL Global Page (`jira:globalPage` — `rack-wall-page`, `05` §6.0–§6.4 & §6.11).
+ * HOTSWAP-THERMAL Global Page (`jira:globalPage` — `rack-wall-page`, `05` v2.2 §6.0–§6.4 & §6.11).
  *
- * Implements the complete Drawing-Set fixed non-occluding grid:
- * - Masthead (52 px): Title block (`HALL · REV · PLAN SHA8 · SHEET n/5`), 5 sheet tabs, `/` search, capability pills
- * - Architectural KPI Ledger Strip (~64 px): all 6 SSOT KPIs + Spare-Nodes toggle + INV-15 popovers + 600ms causality leader
- * - Command Tab Stage + Push Right Drawer (420 px, never floats over GPUs):
- *   60fps Rack Wall, Hall Tilt (`t`), Filter Bar, Random Cascade toolbar, Slot Inspector, Solve Plan, Dual Certificate Drawer
- * - Bottom Event Ticker (28 px): last 20 realtime hints with measured `hint X ms` latency + Bay Quarantine toast
+ * Carbon Sheet v2.2 Stage-First Shell (`UI-D1`, `UI-D2`, `UI-D3`, `UI-D4`, `UI-D6`, `UI-V2-03/04/06/12`):
+ * - Masthead (48 px, 1 row): Hall title once, 5 tabs with transform-animated indicator (collapses < 900px),
+ *   search with `/` cap & fault quick-jump dropdown, single `● Live` status popover (Rev, Plan sha8, SQL/RT/LLM/JSM/MCP).
+ * - KPI Ribbon (56 px Rack wall >= 1100px / 48 px narrow & other sheets, 1 row): 40 px hero capacity offline,
+ *   Spare-nodes toggle with pending state, and all 6 SSOT KPIs where each metric IS its INV-15 popover trigger.
+ * - Command Bar (44 px, 1 row, Rack wall only, never wraps): Plan swaps (sole filled button), Greedy|Certified|Both
+ *   (shown once plan exists), Filter(n) popover, Fit, Tilt view, Certificate, More (Random cascade + Shortcuts).
+ * - Unoccluded Rack Wall stage (>= 70% height at 735×777, >= 75% at 1180×780) + transform-only FLIP Push Drawer.
+ * - Bottom Event Ticker (24 px): live status, recent events, `? Shortcuts`.
+ * - ZERO JSX `style={{}}` props, ZERO native `<select>` elements, ZERO cyan in chrome, ZERO idle rAF!
  */
 import '../../../shared/zodJitless';
 import type { ComponentType } from 'preact';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { CoolingClass, DriftVerdict, FaultAxis, LotStatus, SlotState, SpareCapMode } from '../../../../src/contracts/enums';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { SpareCapMode } from '../../../../src/contracts/enums';
 import type { ExplainSpec } from '../../../../src/core/explain';
 import { formatCents, formatCentsPerHr } from '../../../../src/core/explain';
+import { LOT_ALPHA_0, LOT_BETA_0, LOT_N_MIN, LOT_THETA } from '../../../../src/core/hazardEngine';
 import type {
   BootstrapResponse,
   HallViewResponse,
@@ -26,13 +31,17 @@ import {
   createClientRequestId,
   formatSlotHash,
   invokeResolver,
+  navigateToForgeModule,
   parseSlotFromHash,
   setWindowTitleSafe,
   type BridgeHistoryLike,
   type CspViolationRecord,
 } from '../../../shared/bridge';
-import { ExplainPopover } from '../../../shared/ExplainPopover';
+import { setCssVars } from '../../../shared/domStyle';
+import { computePopoverPosition, ExplainPopover } from '../../../shared/ExplainPopover';
+import { countActiveFilters, FilterPopover } from '../../../shared/FilterPopover';
 import { StateGlyphSvg } from '../../../shared/glyphs';
+import { OverflowMenu } from '../../../shared/OverflowMenu';
 import {
   FleetRealtimeClient,
   type CoalescedHintBatch,
@@ -56,17 +65,34 @@ type SheetTabId = 'COMMAND' | 'WAVES' | 'RMA' | 'LOGDRIFT' | 'MCP';
 type DrawerMode = 'NONE' | 'SLOT' | 'PLAN' | 'CERT';
 
 const TABS: ReadonlyArray<{ id: SheetTabId; label: string; sheet: string }> = [
-  { id: 'COMMAND', label: 'Command', sheet: '1/5' },
-  { id: 'WAVES', label: 'Waves & Custody', sheet: '2/5' },
-  { id: 'RMA', label: 'RMA & Lots', sheet: '3/5' },
-  { id: 'LOGDRIFT', label: 'Log Drop & Drift', sheet: '4/5' },
-  { id: 'MCP', label: 'MCP & Captain', sheet: '5/5' },
+  { id: 'COMMAND', label: 'Rack wall', sheet: '1/5' },
+  { id: 'WAVES', label: 'Swap waves', sheet: '2/5' },
+  { id: 'RMA', label: 'Lots & RMA', sheet: '3/5' },
+  { id: 'LOGDRIFT', label: 'Logs & drift', sheet: '4/5' },
+  { id: 'MCP', label: 'Captain & MCP', sheet: '5/5' },
 ];
+
+const START_STRIP_KEY = 'hotswap.ui.startStripDismissed.v2';
+
+function readStartStripDismissed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(START_STRIP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStartStripDismissed(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(START_STRIP_KEY, '1');
+  } catch {
+    // ignore private storage restrictions
+  }
+}
 
 export interface GlobalPageProps {
   history: BridgeHistoryLike | null;
   cspViolations: readonly CspViolationRecord[];
-  /** Optional realtime transport injection for deterministic DOM/realtime tests */
   realtimeTransport?: RealtimeTransportPort;
 }
 
@@ -79,6 +105,7 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   const [activeHall, setActiveHall] = useState('H1');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [sparePending, setSparePending] = useState(false);
 
   // Command Tab interactive state
   const [filters, setFilters] = useState<RackWallFilters>(DEFAULT_FILTERS);
@@ -88,22 +115,29 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   const [slotDetail, setSlotDetail] = useState<SlotDetailResponse | null>(null);
   const [slotLoading, setSlotLoading] = useState(false);
   const [slotError, setSlotError] = useState<string | null>(null);
+  const [stageWidthPx, setStageWidthPx] = useState(1080);
 
-  // Plan, Arrows, Tilt & Random Cascade
+  // Plan, Arrows, Tilt, Fit & Random Cascade
   const [plan, setPlan] = useState<SolvePlanResponse | null>(null);
   const [solving, setSolving] = useState(false);
   const [arrowMode, setArrowMode] = useState<ArrowMode>('OPTIMAL');
   const [tilted, setTilted] = useState(false);
+  const [fitSeq, setFitSeq] = useState(0);
   const [cascadeSeed, setCascadeSeed] = useState('20261222');
   const [cascadeCount, setCascadeCount] = useState('12');
   const [activeCascadeSeed, setActiveCascadeSeed] = useState<number | null>(null);
   const [runningCascade, setRunningCascade] = useState(false);
+  const [cascadeDialogOpen, setCascadeDialogOpen] = useState(false);
 
-  // Search `/`, Shortcuts `?`, Realtime Ticker & Causality Leader
+  // Search `/`, Quick-Jump, Shortcuts `?`, First-run strip, Realtime Ticker & Causality Leader
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [flyToTarget, setFlyToTarget] = useState<{ index: number; seq: number } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [startStripHidden, setStartStripHidden] = useState<boolean>(() => readStartStripDismissed());
+  const [setupNavHint, setSetupNavHint] = useState<string | null>(null);
+
   const [rtMode, setRtMode] = useState<RealtimeMode>('CONNECTING');
   const [ticker, setTicker] = useState<MeasuredHint[]>([]);
   const [pulses, setPulses] = useState<ActiveCellPulse[]>([]);
@@ -114,7 +148,11 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   const [logCommitNotice, setLogCommitNotice] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchDropRef = useRef<HTMLDivElement>(null);
+  const cascadeDlgRef = useRef<HTMLDialogElement>(null);
   const kpiCapRef = useRef<HTMLDivElement>(null);
+  const tabsNavRef = useRef<HTMLElement>(null);
+  const tabIndRef = useRef<HTMLSpanElement>(null);
   const cellScreenCoordRef = useRef<((idx: number) => { x: number; y: number } | null) | null>(null);
   const flySeqRef = useRef(1);
   const slotReqSeqRef = useRef(0);
@@ -125,18 +163,81 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   const modelRef = useRef(model);
   modelRef.current = model;
 
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const tiltAllowed = !reducedMotion && stageWidthPx >= 640;
+
   const triggerFlyTo = useCallback((idx: number) => {
     flySeqRef.current += 1;
     setFlyToTarget({ index: idx, seq: flySeqRef.current });
   }, []);
 
-  // Update SPA document title on tab switch (Modern Web Guidance accessibility)
+  const triggerFit = useCallback(() => {
+    setFitSeq((s) => s + 1);
+  }, []);
+
+  // Update SPA document title on tab switch
   useEffect(() => {
     const tabMeta = TABS.find((t) => t.id === activeTab);
-    setWindowTitleSafe(`${tabMeta?.label ?? 'Command'} | HOTSWAP-THERMAL`);
+    setWindowTitleSafe(`${tabMeta?.label ?? 'Rack wall'} | HOTSWAP-THERMAL`);
   }, [activeTab]);
 
-  // Lazy-load secondary sheet tabs (`tab-waves`, `tab-rma`, `tab-logdrift`, `tab-mcp`)
+  // Move single sliding tab indicator via transform only (`UI-V2-06`)
+  useLayoutEffect(() => {
+    const nav = tabsNavRef.current;
+    const ind = tabIndRef.current;
+    if (!nav || !ind) return;
+    const activeBtn = nav.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    if (!activeBtn) return;
+    const navRect = nav.getBoundingClientRect();
+    const btnRect = activeBtn.getBoundingClientRect();
+    setCssVars(ind, {
+      '--hs-ind-x': `${Math.round(btnRect.left - navRect.left)}px`,
+      '--hs-ind-w': Math.max(1, Math.round(btnRect.width)),
+    });
+  }, [activeTab, stageWidthPx]);
+
+  // Open/close native <dialog> for Random Cascade
+  useEffect(() => {
+    const dlg = cascadeDlgRef.current;
+    if (!dlg) return;
+    if (cascadeDialogOpen && !dlg.open) {
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', '');
+    } else if (!cascadeDialogOpen && dlg.open) {
+      if (typeof dlg.close === 'function') dlg.close();
+      else dlg.removeAttribute('open');
+    }
+  }, [cascadeDialogOpen]);
+
+  // Position search quick-jump dropdown cleanly below input
+  useLayoutEffect(() => {
+    if (!searchOpen || !searchInputRef.current || !searchDropRef.current) return;
+    const rect = searchInputRef.current.getBoundingClientRect();
+    const vw = window.innerWidth || 1200;
+    const vh = window.innerHeight || 720;
+    const pos = computePopoverPosition(rect, 320, 280, vw, vh);
+    setCssVars(searchDropRef.current, {
+      '--hs-pop-top': `${pos.top}px`,
+      '--hs-pop-left': `${pos.left}px`,
+    });
+  }, [searchOpen, searchQuery]);
+
+  // Close search dropdown on outside click
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onPointer = (ev: PointerEvent) => {
+      const t = ev.target as Node | null;
+      if (!t || searchInputRef.current?.contains(t) || searchDropRef.current?.contains(t)) return;
+      setSearchOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointer);
+    return () => document.removeEventListener('pointerdown', onPointer);
+  }, [searchOpen]);
+
+  // Lazy-load secondary sheet tabs
   useEffect(() => {
     if (activeTab === 'COMMAND') {
       setLazyTabComp(null);
@@ -160,20 +261,23 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     };
   }, [activeTab]);
 
-  // Trigger 600 ms Hairline Causality Leader from KPI cell to causing GPU cell (`UI-D6` Beat 5)
-  const flashCausalityLeader = useCallback((targetSlotIndex: number) => {
-    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-    const kpiRect = kpiCapRef.current?.getBoundingClientRect();
-    const cellPt = cellScreenCoordRef.current?.(targetSlotIndex);
-    if (!kpiRect || !cellPt) return;
-    setCausalityLine({
-      x0: kpiRect.left + kpiRect.width * 0.35,
-      y0: kpiRect.bottom,
-      x1: cellPt.x,
-      y1: cellPt.y,
-    });
-    window.setTimeout(() => setCausalityLine(null), 600);
-  }, []);
+  // 600ms KPI Hairline Causality Leader (`UI-D6` Beat 5, fixes P2-4)
+  const flashCausalityLeader = useCallback(
+    (targetSlotIndex: number) => {
+      if (reducedMotion) return;
+      const kpiRect = kpiCapRef.current?.getBoundingClientRect();
+      const cellPt = cellScreenCoordRef.current?.(targetSlotIndex);
+      if (!kpiRect || !cellPt) return;
+      setCausalityLine({
+        x0: kpiRect.left + Math.min(kpiRect.width * 0.4, 80),
+        y0: kpiRect.bottom,
+        x1: cellPt.x,
+        y1: cellPt.y,
+      });
+      window.setTimeout(() => setCausalityLine(null), 600);
+    },
+    [reducedMotion],
+  );
 
   const fetchData = useCallback(
     async (hallToLoad = activeHall) => {
@@ -197,14 +301,12 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   );
 
   useEffect(() => {
-    // M4: Honor non-default hall prefix in initial deep link (`#slot=H2.C1...`) before first fetch
     const initialHash = history?.location.hash ?? (typeof window !== 'undefined' ? window.location.hash : '');
     const deepSlot = parseSlotFromHash(initialHash);
-    const targetHall = deepSlot ? (deepSlot.split('.')[0] || 'H1') : 'H1';
+    const targetHall = deepSlot ? deepSlot.split('.')[0] || 'H1' : 'H1';
     void fetchData(targetHall);
   }, []);
 
-  // Load slot details when a slot is selected (monotonic guard prevents stale overwrite)
   const loadSlotDetail = useCallback(async (slotPath: string) => {
     const reqId = ++slotReqSeqRef.current;
     setSlotLoading(true);
@@ -217,13 +319,10 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
       if (reqId !== slotReqSeqRef.current) return;
       setSlotError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (reqId === slotReqSeqRef.current) {
-        setSlotLoading(false);
-      }
+      if (reqId === slotReqSeqRef.current) setSlotLoading(false);
     }
   }, []);
 
-  // Select a GPU cell, sync shareable `#slot=...` via `view.createHistory()`, and open Push Drawer
   const selectSlotIndex = useCallback(
     (idx: number, multiToggle: boolean, openDrawer = true) => {
       if (!model || idx < 0 || idx >= model.slotCount) return;
@@ -251,22 +350,20 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     [model, history, loadSlotDetail],
   );
 
-  // Close SlotDrawer cleanly and clear `#slot=...` hash (`M4`)
+  // Close drawer cleanly, clear `#slot=...` hash, and auto-fit wall to 1× (`UI-V2-05` P0-4)
   const closeDrawer = useCallback(() => {
     setDrawerMode('NONE');
-    if (history) {
-      history.replace('#');
-    }
-  }, [history]);
+    triggerFit();
+    if (history) history.replace('#');
+  }, [history, triggerFit]);
 
-  // UI-D6 Beat 1: Commit log -> switch to Command wall + 1 px beam landing on affected cell + pulse
   const handleLogCommitted = useCallback(
     (slotPaths: string[], ignoredCount: number) => {
       setActiveTab('COMMAND');
       void fetchData(activeHall);
       if (ignoredCount > 0) {
         setLogCommitNotice(
-          `Committed log signals to Rack Wall (${ignoredCount} app-class XID row(s) struck through — zero hardware action).`,
+          `Committed log signals to the rack wall (${ignoredCount} app-class XID row(s) ignored — no hardware action).`,
         );
       }
       const firstPath = slotPaths[0];
@@ -278,26 +375,24 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         const beamPulses: ActiveCellPulse[] = [];
         for (const sp of slotPaths) {
           const idx = curModel.slotIndexByPath.get(sp);
-          if (idx !== undefined) {
-            beamPulses.push({ slotIndex: idx, startedAtMs: now, kind: 'FAULT' });
-          }
+          if (idx !== undefined) beamPulses.push({ slotIndex: idx, startedAtMs: now, kind: 'FAULT' });
         }
         if (beamPulses.length > 0) {
           const primaryIdx = beamPulses[0]!.slotIndex;
           setPulses(beamPulses);
           triggerFlyTo(primaryIdx);
           selectSlotIndex(primaryIdx, false, true);
-          if (typeof window !== 'undefined' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+          if (!reducedMotion) {
             const pt = cellScreenCoordRef.current?.(primaryIdx);
             if (pt) {
-              setLogBeamLine({ x0: 320, y0: 52, x1: pt.x, y1: pt.y });
+              setLogBeamLine({ x0: 320, y0: 48, x1: pt.x, y1: pt.y });
               window.setTimeout(() => setLogBeamLine(null), 600);
             }
           }
         }
       }, 60);
     },
-    [activeHall, fetchData, triggerFlyTo, selectSlotIndex],
+    [activeHall, fetchData, triggerFlyTo, selectSlotIndex, reducedMotion],
   );
 
   const handleNavigateToSlot = useCallback(
@@ -318,7 +413,6 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     setActiveTab('COMMAND');
   }, []);
 
-  // Restore deep-linked `#slot=...` on load AND listen to Back/Forward history navigation (`UI-D8`, `M4`)
   const restoredDeepLinkRef = useRef(false);
   useEffect(() => {
     if (!model) return;
@@ -357,7 +451,6 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     });
   }, [model, history, selectSlotIndex, triggerFlyTo, loadSlotDetail]);
 
-  // Wire `@forge/realtime` fleet hint client (`05` §6.11, `T-RT-01..05`, `B2`: uses `modelRef` & clears `verifiedIndices` on `WAVE_CLOSED`)
   useEffect(() => {
     if (!bootstrap?.configured) return;
     const client = new FleetRealtimeClient({
@@ -377,10 +470,7 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         void fetchData(activeHall);
         const curModel = modelRef.current;
         const hasWaveClosed = batch.hints.some((h) => h.hint.type === 'WAVE_CLOSED');
-        if (hasWaveClosed) {
-          // UI-D4: VERIFIED green shows for wave duration, then settles back to quiet graphite
-          setVerifiedIndices(new Set());
-        }
+        if (hasWaveClosed) setVerifiedIndices(new Set());
         if (curModel && batch.slotPaths.length > 0) {
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
           const nextPulses: ActiveCellPulse[] = [];
@@ -417,12 +507,13 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     return () => {
       void client.stop();
     };
-  }, [bootstrap?.configured, activeHall, realtimeTransport]);
+  }, [bootstrap?.configured, activeHall, realtimeTransport, flashCausalityLeader, fetchData]);
 
-  // Toggle Spare Capacity Mode (`HARD_STALL` | `CHECKPOINT_RESTART`) persisted in KVS (`05` §6.2)
+  // Toggle Spare Capacity Mode with explicit `Updating…` state + 600ms causality leader (P2-4)
   const onSpareModeChange = async (mode: SpareCapMode) => {
     if (!bootstrap || bootstrap.spareCapMode === mode) return;
     const reqId = ++spareModeSeqRef.current;
+    setSparePending(true);
     setBootstrap((prev) => (prev ? { ...prev, spareCapMode: mode } : prev));
     try {
       await invokeResolver('setSpareCapMode', { mode });
@@ -438,10 +529,12 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
       if (reqId === spareModeSeqRef.current) {
         setLoadError(err instanceof Error ? err.message : String(err));
       }
+    } finally {
+      if (reqId === spareModeSeqRef.current) setSparePending(false);
     }
   };
 
-  // Solve optimal swap wave (`s` shortcut or toolbar button)
+  // Plan swaps (`s` shortcut or primary button): resets wall zoom to 1× Fit, hides Start-here strip
   const runSolve = useCallback(
     async (scopePath?: string) => {
       setSolving(true);
@@ -454,6 +547,11 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         setPlan(res);
         setArrowMode('BOTH');
         setDrawerMode('PLAN');
+        triggerFit();
+        if (!startStripHidden) {
+          setStartStripHidden(true);
+          writeStartStripDismissed();
+        }
         if (model && res.assignments?.[0]) {
           const idx = model.slotIndexByPath.get(res.assignments[0].slotPath);
           if (idx !== undefined) flashCausalityLeader(idx);
@@ -464,10 +562,10 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         setSolving(false);
       }
     },
-    [bootstrap?.spareCapMode, model, flashCausalityLeader],
+    [bootstrap?.spareCapMode, model, flashCausalityLeader, triggerFit, startStripHidden],
   );
 
-  // Random Cascade (`05` §6.4: seed + count 8..20 + Generate)
+  // Random Cascade (inside More menu dialog — `05` v2.2 §6.4)
   const onRunCascade = async () => {
     const seedNum = Number.parseInt(cascadeSeed, 10);
     const countNum = Math.max(8, Math.min(20, Number.parseInt(cascadeCount, 10) || 12));
@@ -484,6 +582,8 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
       setPlan(res.plan);
       setArrowMode('BOTH');
       setDrawerMode('PLAN');
+      setCascadeDialogOpen(false);
+      triggerFit();
       await fetchData(activeHall);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
@@ -492,33 +592,61 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
     }
   };
 
-  // Search `/` by slot path or serial suffix -> 400 ms fly-to + select (`05` §6.3)
+  // Quick-jump candidates for search dropdown (faulted/quarantined slots first — P1-6)
+  const quickJumpResults = useMemo(() => {
+    if (!model) return [];
+    const q = searchQuery.trim().toUpperCase();
+    if (!q) {
+      return model.cells
+        .filter((c) => c.bayState !== 'OK' || c.slotState === 'FAULTED' || c.slotState === 'WARN')
+        .slice(0, 8);
+    }
+    return model.cells
+      .filter(
+        (c) =>
+          c.slotPath.toUpperCase().includes(q) ||
+          (c.serialSuffix && (q.endsWith(c.serialSuffix.toUpperCase()) || c.serialSuffix.toUpperCase().includes(q))),
+      )
+      .slice(0, 8);
+  }, [model, searchQuery]);
+
+  const jumpToSlotIdx = useCallback(
+    (idx: number) => {
+      setSearchOpen(false);
+      setSearchNotice(null);
+      setActiveTab('COMMAND');
+      triggerFlyTo(idx);
+      selectSlotIndex(idx, false, true);
+    },
+    [triggerFlyTo, selectSlotIndex],
+  );
+
   const onSearchSubmit = (e: Event) => {
     e.preventDefault();
     if (!model) return;
     const q = searchQuery.trim().toUpperCase();
-    if (!q) return;
+    if (!q) {
+      setSearchOpen(true);
+      return;
+    }
     const exact = model.slotIndexByPath.get(q);
     let found = exact !== undefined ? exact : -1;
     if (found < 0) {
       found = model.cells.findIndex(
         (c) =>
           c.slotPath.toUpperCase().includes(q) ||
-          (c.serialSuffix && q.endsWith(c.serialSuffix.toUpperCase())) ||
-          (c.serialSuffix && c.serialSuffix.toUpperCase().includes(q)),
+          (c.serialSuffix && (q.endsWith(c.serialSuffix.toUpperCase()) || c.serialSuffix.toUpperCase().includes(q))),
       );
     }
     if (found >= 0) {
-      setSearchNotice(null);
-      setActiveTab('COMMAND');
-      triggerFlyTo(found);
-      selectSlotIndex(found, false, true);
+      jumpToSlotIdx(found);
     } else {
-      setSearchNotice(`No slot/serial suffix matching "${q}" in hall ${model.hall}`);
+      setSearchNotice(`No slot or serial matches "${q}". Try a full path like H1.C2.R12.N03.G04.`);
+      setSearchOpen(false);
     }
   };
 
-  // Global Keyboard Map (`Arrows`, `Enter`, `Esc`, `/`, `s`, `g`, `t`, `c`, `?` — `05` §6.3, `T-UX-02`, `B5`)
+  // Global Keyboard Map (`Arrows`, `Enter`, `Esc`, `/`, `s`, `g`, `t`, `c`, `?`)
   useEffect(() => {
     const isInteractiveEl = (el: HTMLElement | null): boolean => {
       if (!el) return false;
@@ -540,13 +668,11 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         Boolean(target?.isContentEditable);
 
       if (ev.key === 'Escape') {
-        if (shortcutsOpen) {
-          setShortcutsOpen(false);
-        } else if (tilted) {
-          setTilted(false);
-        } else if (drawerMode !== 'NONE') {
-          closeDrawer();
-        }
+        if (searchOpen) setSearchOpen(false);
+        else if (cascadeDialogOpen) setCascadeDialogOpen(false);
+        else if (shortcutsOpen) setShortcutsOpen(false);
+        else if (tilted) setTilted(false);
+        else if (drawerMode !== 'NONE') closeDrawer();
         return;
       }
 
@@ -557,6 +683,7 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         ev.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
+        setSearchOpen(true);
         return;
       }
       if (ev.key === '?') {
@@ -570,18 +697,21 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         ev.preventDefault();
         void runSolve();
       } else if (ev.key === 'g' || ev.key === 'G') {
-        ev.preventDefault();
-        setArrowMode((prev) => (prev === 'GREEDY' ? 'OPTIMAL' : prev === 'OPTIMAL' ? 'BOTH' : 'GREEDY'));
+        if (plan) {
+          ev.preventDefault();
+          setArrowMode((prev) => (prev === 'GREEDY' ? 'OPTIMAL' : prev === 'OPTIMAL' ? 'BOTH' : 'GREEDY'));
+        }
       } else if (ev.key === 't' || ev.key === 'T') {
-        ev.preventDefault();
-        setTilted((prev) => !prev);
+        if (tiltAllowed) {
+          ev.preventDefault();
+          setTilted((prev) => !prev);
+        }
       } else if (ev.key === 'c' || ev.key === 'C') {
         if (plan?.waveId && plan.certificate?.certSha256) {
           ev.preventDefault();
           setDrawerMode('CERT');
         }
       } else if (ev.key === 'Enter' && selectedIndex >= 0 && !isInteractiveEl(target)) {
-        // B5: Never hijack native Enter activation on focused buttons, links, tabs, or gridcells
         ev.preventDefault();
         selectSlotIndex(selectedIndex, false, true);
       } else if (
@@ -602,30 +732,41 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, model, selectedIndex, drawerMode, tilted, shortcutsOpen, plan, runSolve, selectSlotIndex, closeDrawer]);
+  }, [
+    activeTab,
+    model,
+    selectedIndex,
+    drawerMode,
+    tilted,
+    tiltAllowed,
+    shortcutsOpen,
+    cascadeDialogOpen,
+    searchOpen,
+    plan,
+    runSolve,
+    selectSlotIndex,
+    closeDrawer,
+  ]);
 
   const kpi = bootstrap?.kpi;
-  const openFaultsTotal = kpi
-    ? Object.values(kpi.openFaultsByAxis).reduce((a, b) => a + b, 0)
-    : 0;
-
+  const openFaultsTotal = kpi ? Object.values(kpi.openFaultsByAxis).reduce((a, b) => a + b, 0) : 0;
   const activeSheetMeta = TABS.find((t) => t.id === activeTab) ?? TABS[0]!;
-  const planSha8 = plan?.certificate?.certSha256.slice(0, 8) ?? '--------';
+  const revCode = hallView ? String(hallView.version % 10000).padStart(4, '0') : '0000';
+  const planSha8 = plan?.certificate?.certSha256.slice(0, 8) ?? null;
 
-  // Fallback ExplainSpecs for KPIs that don't ship a full precomputed ExplainSpec from backend
   const openFaultsExplain: ExplainSpec = useMemo(
     () => ({
       metricId: 'open_faults',
-      title: 'Open Hardware Faults by Axis',
-      displayValue: `${openFaultsTotal} active faulted/warn slots`,
+      title: 'Open hardware faults by axis',
+      displayValue: `${openFaultsTotal} open faults (${kpi?.openFaultsByAxis.CARD_HW ?? 0} card, ${kpi?.openFaultsByAxis.SLOT_HW ?? 0} slot, ${kpi?.openFaultsByAxis.UNMAPPED ?? 0} unmapped)`,
       formula: 'COUNT(DISTINCT slot_path) WHERE slot_state IN (FAULTED, SWAP_IN_PROGRESS, WARN) GROUP BY fault_axis',
       inputs: [
-        { label: 'CARD_HW', value: kpi?.openFaultsByAxis.CARD_HW ?? 0 },
-        { label: 'SLOT_HW', value: kpi?.openFaultsByAxis.SLOT_HW ?? 0 },
-        { label: 'UNMAPPED', value: kpi?.openFaultsByAxis.UNMAPPED ?? 0 },
+        { label: 'Card hardware (CARD_HW)', value: kpi?.openFaultsByAxis.CARD_HW ?? 0 },
+        { label: 'Slot / bay hardware (SLOT_HW)', value: kpi?.openFaultsByAxis.SLOT_HW ?? 0 },
+        { label: 'Unmapped', value: kpi?.openFaultsByAxis.UNMAPPED ?? 0 },
       ],
       intermediates: [],
-      assumptions: ['App-class XIDs (13/31/43) are excluded because they never alter hardware state (INV-06).'],
+      assumptions: ['App-class XIDs (13, 31, 43) are excluded because they never alter hardware state (INV-06).'],
     }),
     [kpi, openFaultsTotal],
   );
@@ -633,10 +774,10 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   const baysExplain: ExplainSpec = useMemo(
     () => ({
       metricId: 'bays_quarantined',
-      title: 'Bays Quarantined (Bad-Bay)',
-      displayValue: `${kpi?.baysQuarantined ?? 0} bays`,
-      formula: 'COUNT(*) FROM topo_slot WHERE bay_state = QUARANTINED (triggered when distinct failing serials D >= 2 in 30d)',
-      inputs: [{ label: 'Quarantined Bays', value: kpi?.baysQuarantined ?? 0 }],
+      title: 'Bays quarantined (Bad-Bay rule)',
+      displayValue: `${kpi?.baysQuarantined ?? 0} bay(s) quarantined`,
+      formula: '2 or more distinct cards failed in the same bay within 30 days (D >= 2)',
+      inputs: [{ label: 'Quarantined bays', value: kpi?.baysQuarantined ?? 0 }],
       intermediates: [],
       assumptions: ['Quarantined bays are withheld from automated spare swaps until human inspection clears them.'],
     }),
@@ -646,12 +787,12 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   const lotsExplain: ExplainSpec = useMemo(
     () => ({
       metricId: 'lots_on_hold',
-      title: 'Manufacturing Lots on Hold',
-      displayValue: `${kpi?.lotsOnHold ?? 0} quarantined lots`,
-      formula: 'Beta-Binomial posterior (α0=0.5, β0=66.0); QUARANTINED when P(p > θ | data) > 0.99 and n_eff >= 10',
-      inputs: [{ label: 'Lots Quarantined', value: kpi?.lotsOnHold ?? 0 }],
+      title: 'Manufacturing lots on hold',
+      displayValue: `${kpi?.lotsOnHold ?? 0} lot(s) on hold`,
+      formula: `Beta-Binomial posterior (α0=${LOT_ALPHA_0}, β0=${LOT_BETA_0.toFixed(1)}); quarantined when n_eff >= ${LOT_N_MIN} and lower 95% CrI > θ (${(LOT_THETA * 100).toFixed(1)}%)`,
+      inputs: [{ label: 'Lots quarantined', value: kpi?.lotsOnHold ?? 0 }],
       intermediates: [],
-      assumptions: ['Spares from quarantined lots are excluded from MCF planning unless overridden by an admin.'],
+      assumptions: ['Spares from quarantined lots are excluded from planning unless overridden by an admin.'],
     }),
     [kpi],
   );
@@ -659,10 +800,10 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   const netboxExplain: ExplainSpec = useMemo(
     () => ({
       metricId: 'netbox_pending',
-      title: 'NetBox Pending Deltas',
-      displayValue: `${kpi?.netboxPending ?? 0} deltas`,
+      title: 'NetBox changes pending',
+      displayValue: `${kpi?.netboxPending ?? 0} pending changes`,
       formula: 'COUNT(*) FROM netbox_delta WHERE ack_state IN (PENDING, PUBLISHED)',
-      inputs: [{ label: 'Unacknowledged Deltas', value: kpi?.netboxPending ?? 0 }],
+      inputs: [{ label: 'Unacknowledged deltas', value: kpi?.netboxPending ?? 0 }],
       intermediates: [],
       assumptions: ['Published zero-egress via signed Jira issue properties and pulled by netbox-sync-agent.'],
     }),
@@ -670,82 +811,173 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
   );
 
   const selectedSlotPath =
-    model && selectedIndex >= 0 && selectedIndex < model.slotCount
-      ? model.cells[selectedIndex]!.slotPath
-      : '';
+    model && selectedIndex >= 0 && selectedIndex < model.slotCount ? model.cells[selectedIndex]!.slotPath : '';
   const multiSelectedPaths = useMemo(() => {
     if (!model) return [];
     return [...multiSelected].map((i) => model.cells[i]?.slotPath).filter((s): s is string => Boolean(s));
   }, [model, multiSelected]);
 
-  const filterCounts = useMemo(() => {
-    if (!model) {
-      return {
-        faulted: 0,
-        warn: 0,
-        swap: 0,
-        bay: 0,
-        liquid: 0,
-        air: 0,
-        drift: 0,
-      };
+  // Removable active filter pills for wide screens
+  const activeFilterPills = useMemo(() => {
+    const pills: Array<{ key: string; label: string; clear: () => void }> = [];
+    if (filters.slotState !== 'ALL') {
+      pills.push({
+        key: 'slotState',
+        label: `State: ${filters.slotState.toLowerCase()}`,
+        clear: () => setFilters((f) => ({ ...f, slotState: 'ALL' })),
+      });
     }
-    let faulted = 0;
-    let warn = 0;
-    let swap = 0;
-    let bay = 0;
-    let liquid = 0;
-    let air = 0;
-    let drift = 0;
-    for (const c of model.cells) {
-      if (c.slotState === 'FAULTED') faulted++;
-      if (c.slotState === 'WARN') warn++;
-      if (c.slotState === 'SWAP_IN_PROGRESS') swap++;
-      if (c.bayState !== 'OK') bay++;
-      if (c.cooling === 'LIQUID_CDU') liquid++;
-      else air++;
-      if (c.hasDrift) drift++;
+    if (filters.bayOnly) {
+      pills.push({
+        key: 'bayOnly',
+        label: 'Bay quarantined',
+        clear: () => setFilters((f) => ({ ...f, bayOnly: false })),
+      });
     }
-    return { faulted, warn, swap, bay, liquid, air, drift };
-  }, [model]);
+    if (filters.axis !== 'ALL') {
+      pills.push({
+        key: 'axis',
+        label: `Axis: ${filters.axis}`,
+        clear: () => setFilters((f) => ({ ...f, axis: 'ALL' })),
+      });
+    }
+    if (filters.sku !== 'ALL') {
+      pills.push({
+        key: 'sku',
+        label: filters.sku,
+        clear: () => setFilters((f) => ({ ...f, sku: 'ALL' })),
+      });
+    }
+    if (filters.cooling !== 'ALL') {
+      pills.push({
+        key: 'cooling',
+        label: filters.cooling === 'LIQUID_CDU' ? 'Liquid-cooled' : 'Air-cooled',
+        clear: () => setFilters((f) => ({ ...f, cooling: 'ALL' })),
+      });
+    }
+    if (filters.lotStatus !== 'ALL') {
+      pills.push({
+        key: 'lotStatus',
+        label: `Lot: ${filters.lotStatus.toLowerCase()}`,
+        clear: () => setFilters((f) => ({ ...f, lotStatus: 'ALL' })),
+      });
+    }
+    if (filters.domainId !== 'ALL') {
+      pills.push({
+        key: 'domainId',
+        label: `Job: ${filters.domainId}`,
+        clear: () => setFilters((f) => ({ ...f, domainId: 'ALL' })),
+      });
+    }
+    if (filters.driftVerdict !== 'ALL') {
+      pills.push({
+        key: 'driftVerdict',
+        label: `Drift: ${filters.driftVerdict}`,
+        clear: () => setFilters((f) => ({ ...f, driftVerdict: 'ALL' })),
+      });
+    }
+    return pills;
+  }, [filters]);
+
+  const debugRaf =
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('debug');
+
+  const rtStatusLabel =
+    rtMode === 'LIVE' ? 'Live' : rtMode === 'POLLING' ? 'Realtime: polling' : 'Connecting';
 
   return (
     <div class="hs-shell" data-testid="global-page-shell">
       <a href="#hs-main-stage" class="hs-skip-link visually-hidden">
-        Skip to Rack Wall stage
+        Skip to rack wall stage
       </a>
 
-      {/* 1. MASTHEAD (52 px Drafting Title Block + 5 Sheet Tabs + `/` Search + Capability Pills) */}
+      {/* 1. MASTHEAD (48px single row: Title block once, 5 tabs / compact menu, search, single Live status popover) */}
       <header class="hs-masthead">
-        <div class="hs-title-block">
-          <h1 class="hs-wordmark">HOTSWAP-THERMAL</h1>
-          <div class="hs-sheet-stamp" data-testid="drawing-title-block">
-            <span>HALL {activeHall}</span>
-            <span>REV {hallView ? String(hallView.version % 10000).padStart(4, '0') : '0000'}</span>
-            <span>PLAN {planSha8}</span>
-            <span>SHEET {activeSheetMeta.sheet}</span>
-          </div>
+        <div class="hs-title-block" data-testid="drawing-title-block">
+          <h1 class="hs-wordmark">Hall {activeHall}</h1>
+          {bootstrap?.halls && bootstrap.halls.length > 1 && (
+            <OverflowMenu
+              label="Switch"
+              ariaLabel="Switch hall"
+              triggerClass="hs-btn hs-btn-quiet hs-btn-sm"
+              panelWidth={180}
+              panelHeight={180}
+            >
+              {(close) => (
+                <div class="hs-col-tight">
+                  {bootstrap.halls!.map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      class={`hs-btn hs-btn-quiet ${h === activeHall ? 'hs-btn-active' : ''}`}
+                      onClick={() => {
+                        void fetchData(h);
+                        close();
+                      }}
+                    >
+                      Hall {h}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </OverflowMenu>
+          )}
         </div>
 
-        <nav class="hs-tabs" role="tablist" aria-label="Operations sheets">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              class="hs-tab"
-              aria-selected={activeTab === t.id ? 'true' : 'false'}
-              onClick={() => setActiveTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </nav>
+        {/* Desktop 5-sheet tab bar with transform-only ink indicator */}
+        <div class="hs-tabs-wrap">
+          <nav ref={tabsNavRef} class="hs-tabs" role="tablist" aria-label="Operations sheets">
+            {TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                class="hs-tab"
+                aria-selected={activeTab === t.id ? 'true' : 'false'}
+                onClick={() => setActiveTab(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+            <span ref={tabIndRef} class="hs-tab-indicator" aria-hidden="true" />
+          </nav>
+        </div>
+
+        {/* Narrow-viewport (< 900px) single-row sheet switcher */}
+        <div class="hs-sheet-menu-trigger">
+          <OverflowMenu
+            label={`${activeSheetMeta.label} ▾`}
+            ariaLabel="Switch operations sheet"
+            triggerClass="hs-btn hs-btn-quiet"
+            triggerTestId="btn-sheet-menu"
+            panelWidth={220}
+            panelHeight={240}
+          >
+            {(close) => (
+              <div class="hs-col-tight">
+                {TABS.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    class={`hs-btn hs-btn-quiet ${activeTab === t.id ? 'hs-btn-active' : ''}`}
+                    onClick={() => {
+                      setActiveTab(t.id);
+                      close();
+                    }}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </OverflowMenu>
+        </div>
 
         <div class="hs-masthead-right">
-          <form class="hs-search-form" onSubmit={onSearchSubmit} role="search" aria-label="Search slot or serial">
-            <label for="hs-global-search" class="visually-hidden">
-              Search GPU serial or slot path
+          {/* Search input >= 200px with `/` key cap + quick-jump fault dropdown */}
+          <form class="hs-search-form" onSubmit={onSearchSubmit} role="search" aria-label="Rack wall search">
+            <label for="hs-global-search" class="hs-sr-only">
+              Find slot or serial
             </label>
             <input
               ref={searchInputRef}
@@ -753,155 +985,251 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
               type="search"
               class="hs-input hs-search-box"
               value={searchQuery}
-              placeholder="/ Slot or serial…"
-              onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
+              placeholder="Find slot or serial"
+              onFocus={() => setSearchOpen(true)}
+              onInput={(e) => {
+                setSearchQuery((e.currentTarget as HTMLInputElement).value);
+                setSearchOpen(true);
+              }}
             />
-            <button type="submit" class="hs-btn" style={{ minBlockSize: '26px', padding: '2px 7px' }} data-testid="btn-search-go">
-              Go
-            </button>
+            {searchQuery.trim() ? (
+              <button
+                type="submit"
+                class="hs-search-submit-icon"
+                aria-label="Jump to slot"
+                data-testid="btn-search-go"
+              >
+                ↵
+              </button>
+            ) : (
+              <kbd class="hs-search-kbd" aria-hidden="true">
+                /
+              </kbd>
+            )}
+            {searchOpen && model && quickJumpResults.length > 0 && (
+              <div ref={searchDropRef} class="hs-search-dropdown" role="listbox" aria-label="Matching slots">
+                <div class="hs-note">
+                  {searchQuery.trim() ? 'Matching slots' : 'Quick jump · Faulted and quarantined'}
+                </div>
+                {quickJumpResults.map((c) => (
+                  <button
+                    key={c.slotPath}
+                    type="button"
+                    role="option"
+                    class="hs-search-item"
+                    onClick={() => jumpToSlotIdx(c.index)}
+                  >
+                    <span class="hs-id">{c.slotPath}</span>
+                    <span
+                      class={`hs-note ${
+                        c.bayState !== 'OK'
+                          ? 'hs-text-bay'
+                          : c.slotState === 'FAULTED'
+                            ? 'hs-text-fault'
+                            : 'hs-ink-2'
+                      }`}
+                    >
+                      {c.bayState !== 'OK' ? `Bay ${c.bayState.toLowerCase()}` : c.slotState.toLowerCase()}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </form>
 
-          <div class="hs-cap-strip" aria-label="Platform capabilities">
-            <span class={`hs-chip ${bootstrap?.configured ? 'hs-chip-ok' : 'hs-chip-warn'}`}>SQL</span>
-            <span
-              class={`hs-chip ${rtMode === 'LIVE' ? 'hs-chip-ok' : 'hs-chip-warn'}`}
-              data-testid="cap-realtime-chip"
-            >
-              {rtMode === 'POLLING' ? 'Realtime: polling' : rtMode === 'LIVE' ? 'RT' : 'RT…'}
-            </span>
-            <span class={`hs-chip ${bootstrap?.capabilities?.llmAvailable ? 'hs-chip-ok' : ''}`}>LLM</span>
-            <span class={`hs-chip ${bootstrap?.capabilities?.mcpActive ? 'hs-chip-ok' : ''}`}>MCP</span>
-            <span class={`hs-chip ${bootstrap?.jsmAvailable ? 'hs-chip-ok' : ''}`}>JSM</span>
-            {cspViolations.length > 0 && (
-              <span class="hs-csp-chip" role="alert" data-testid="csp-violation-chip">
-                CSP:{cspViolations.length}
+          {/* Single Status Control Popover (SQL, Realtime, LLM, JSM, MCP, Rev, Plan sha8) */}
+          <OverflowMenu
+            label={
+              <span class="hs-row">
+                <span class="hs-status-dot" data-mode={rtMode} aria-hidden="true" />
+                <span>{rtStatusLabel}</span>
               </span>
+            }
+            ariaLabel="System status and capabilities"
+            triggerClass="hs-status-btn"
+            triggerTestId="cap-realtime-chip"
+            panelTestId="status-capabilities-popover"
+            panelWidth={320}
+            panelHeight={300}
+          >
+            {() => (
+              <div class="hs-col">
+                <div class="hs-label hs-ink-1">
+                  Hall {activeHall} · Sheet {activeSheetMeta.sheet}
+                </div>
+                <dl class="hs-explain-kv">
+                  <dt>Revision</dt>
+                  <dd data-testid="status-rev-value">Rev {revCode}</dd>
+                  {planSha8 && (
+                    <>
+                      <dt>Plan certificate</dt>
+                      <dd class="hs-cert-accent">sha8 {planSha8}</dd>
+                    </>
+                  )}
+                  <dt>Forge SQL</dt>
+                  <dd class={bootstrap?.configured ? 'hs-text-ok' : 'hs-text-warn'}>
+                    {bootstrap?.configured ? 'Connected' : 'Setup required'}
+                  </dd>
+                  <dt>Realtime</dt>
+                  <dd class={rtMode === 'LIVE' ? 'hs-text-ok' : 'hs-text-warn'}>{rtStatusLabel}</dd>
+                  <dt>LLM</dt>
+                  <dd>{bootstrap?.capabilities?.llmAvailable ? 'Available' : 'Template fallback'}</dd>
+                  <dt>JSM portal</dt>
+                  <dd>{bootstrap?.jsmAvailable ? 'Available' : 'Simulator fallback'}</dd>
+                  <dt>MCP</dt>
+                  <dd>
+                    {bootstrap?.capabilities?.mcpActive
+                      ? 'MCP active'
+                      : 'Not detected — use the console below (identical handlers)'}
+                  </dd>
+                </dl>
+              </div>
             )}
-          </div>
+          </OverflowMenu>
+
+          {cspViolations.length > 0 && (
+            <span class="hs-csp-chip" role="alert" data-testid="csp-violation-chip">
+              CSP {cspViolations.length}
+            </span>
+          )}
         </div>
       </header>
 
-      {/* 2. ARCHITECTURAL KPI LEDGER STRIP (~64 px, all 6 SSOT KPIs + INV-15 Popovers + Spare-Nodes toggle) */}
-      <section class="hs-kpi-ledger" aria-label="Fleet telemetry KPIs">
-        {/* KPI 1: Capacity Offline Until Healthy + Spare Nodes Mode Segmented Toggle */}
-        <div ref={kpiCapRef} class="hs-kpi-cell" data-testid="kpi-capacity-offline">
-          <div class="hs-kpi-head">
-            <span class="hs-meta">CAPACITY OFFLINE UNTIL HEALTHY</span>
-            {kpi?.capacityOfflineExplain && (
-              <ExplainPopover spec={kpi.capacityOfflineExplain} buttonLabel="How Capacity Offline is computed" />
-            )}
-          </div>
-          <div class="hs-kpi-value-row">
-            <span class="hs-num-hero" style={{ color: 'var(--hs-fault)' }} data-testid="kpi-capacity-value">
-              {kpi ? formatCentsPerHr(kpi.capacityOfflineRateCentsHr) : '—'}
+      {/* 2. SINGLE-ROW KPI RIBBON (56px Rack wall >=1100px, 48px narrow/other sheets; metric IS the INV-15 trigger) */}
+      <section
+        class="hs-kpi-ribbon"
+        data-compact={activeTab !== 'COMMAND' ? 'true' : 'false'}
+        aria-label="Fleet telemetry KPIs"
+      >
+        {/* KPI 1: Hero Capacity Offline Until Healthy + Spare Nodes Mode */}
+        <div ref={kpiCapRef} class="hs-kpi-hero-group" data-testid="kpi-capacity-offline">
+          {kpi?.capacityOfflineExplain ? (
+            <ExplainPopover
+              spec={kpi.capacityOfflineExplain}
+              buttonLabel="Capacity offline until healthy — How computed"
+            >
+              <span
+                class={`${activeTab === 'COMMAND' ? 'hs-ribbon-figure' : 'hs-title'} hs-kpi-hero-val hs-explain-dotted`}
+                data-pending={sparePending ? 'true' : 'false'}
+                data-testid="kpi-capacity-value"
+              >
+                {formatCentsPerHr(kpi.capacityOfflineRateCentsHr)}
+              </span>
+            </ExplainPopover>
+          ) : (
+            <span class="hs-ribbon-figure hs-kpi-hero-val" data-testid="kpi-capacity-value">
+              —
             </span>
-            {kpi && bootstrap?.spareCapMode === 'CHECKPOINT_RESTART' && kpi.capacityOfflineOneTimeCents > 0 && (
-              <span class="hs-kpi-sub">+{formatCents(kpi.capacityOfflineOneTimeCents)} 1x</span>
-            )}
-            <div class="hs-seg" role="group" aria-label="Spare nodes capacity mode">
-              <button
-                type="button"
-                class="hs-seg-btn"
-                aria-pressed={bootstrap?.spareCapMode !== 'CHECKPOINT_RESTART' ? 'true' : 'false'}
-                onClick={() => void onSpareModeChange('HARD_STALL')}
-              >
-                None (Hard Stall)
-              </button>
-              <button
-                type="button"
-                class="hs-seg-btn"
-                aria-pressed={bootstrap?.spareCapMode === 'CHECKPOINT_RESTART' ? 'true' : 'false'}
-                onClick={() => void onSpareModeChange('CHECKPOINT_RESTART')}
-              >
-                Available (Ckpt)
-              </button>
-            </div>
+          )}
+          <span class="hs-note">
+            {sparePending
+              ? 'Updating…'
+              : kpi && bootstrap?.spareCapMode === 'CHECKPOINT_RESTART' && kpi.capacityOfflineOneTimeCents > 0
+                ? `+${formatCents(kpi.capacityOfflineOneTimeCents)} restart · capacity offline`
+                : 'capacity offline until healthy'}
+          </span>
+        </div>
+
+        <div class="hs-kpi-spare-group">
+          <span class="hs-note">Spare nodes</span>
+          <div class="hs-seg" role="group" aria-label="Spare nodes capacity mode">
+            <button
+              type="button"
+              class="hs-seg-btn"
+              aria-pressed={bootstrap?.spareCapMode !== 'CHECKPOINT_RESTART' ? 'true' : 'false'}
+              onClick={() => void onSpareModeChange('HARD_STALL')}
+              data-testid="btn-mode-hard-stall"
+            >
+              None, jobs stall
+            </button>
+            <button
+              type="button"
+              class="hs-seg-btn"
+              aria-pressed={bootstrap?.spareCapMode === 'CHECKPOINT_RESTART' ? 'true' : 'false'}
+              onClick={() => void onSpareModeChange('CHECKPOINT_RESTART')}
+              data-testid="btn-mode-ckpt"
+            >
+              Available, restart from checkpoint
+            </button>
           </div>
         </div>
 
-        {/* KPI 2: Open Faults (by axis) */}
-        <div class="hs-kpi-cell">
-          <div class="hs-kpi-head">
-            <span class="hs-meta">OPEN FAULTS</span>
-            <ExplainPopover spec={openFaultsExplain} buttonLabel="How Open Faults is computed" />
-          </div>
-          <div class="hs-kpi-value-row">
-            <span class="hs-num-hero">{openFaultsTotal}</span>
-            <span class="hs-kpi-sub">
-              C:{kpi?.openFaultsByAxis.CARD_HW ?? 0} · S:{kpi?.openFaultsByAxis.SLOT_HW ?? 0} · U:
-              {kpi?.openFaultsByAxis.UNMAPPED ?? 0}
+        {/* KPI 2: Open faults */}
+        <div class="hs-kpi-inline">
+          <ExplainPopover spec={openFaultsExplain} buttonLabel="Open faults — How computed">
+            <span class="hs-kpi-inline-val hs-explain-dotted" data-severity={openFaultsTotal > 0 ? 'fault' : undefined}>
+              {openFaultsTotal}
             </span>
-          </div>
+            <span>open faults</span>
+          </ExplainPopover>
         </div>
 
-        {/* KPI 3: Bays Quarantined */}
-        <div class="hs-kpi-cell">
-          <div class="hs-kpi-head">
-            <span class="hs-meta">BAYS QUARANTINED</span>
-            <ExplainPopover spec={baysExplain} buttonLabel="How Bays Quarantined is computed" />
-          </div>
-          <div class="hs-kpi-value-row">
-            <span class="hs-num-hero" style={{ color: (kpi?.baysQuarantined ?? 0) > 0 ? 'var(--hs-bay)' : undefined }}>
+        {/* KPI 3: Bays quarantined */}
+        <div class="hs-kpi-inline">
+          <ExplainPopover spec={baysExplain} buttonLabel="Bays quarantined — How computed">
+            <span
+              class="hs-kpi-inline-val hs-explain-dotted"
+              data-severity={(kpi?.baysQuarantined ?? 0) > 0 ? 'bay' : undefined}
+            >
               {kpi?.baysQuarantined ?? 0}
             </span>
-            <span class="hs-kpi-sub">D ≥ 2 / 30d</span>
-          </div>
+            <span>{(kpi?.baysQuarantined ?? 0) === 1 ? 'bay quarantined' : 'bays quarantined'}</span>
+          </ExplainPopover>
         </div>
 
-        {/* KPI 4: Spare Cover Days per SKU (<7d amber, <3d red) */}
-        <div class="hs-kpi-cell">
-          <div class="hs-kpi-head">
-            <span class="hs-meta">SPARE COVER DAYS</span>
-            {kpi?.spareCover[0] && (
-              <ExplainPopover spec={kpi.spareCover[0].explain} buttonLabel="How Spare Cover Days is computed" />
-            )}
+        {/* KPI 4: Spare cover days per SKU */}
+        {kpi && kpi.spareCover.length > 0 && (
+          <div class="hs-kpi-inline">
+            <ExplainPopover spec={kpi.spareCover[0]!.explain} buttonLabel="Spare cover days — How computed">
+              <span class="hs-cover-inline hs-explain-dotted">
+                {kpi.spareCover.map((sc) => {
+                  const shortSku = sc.sku.split('-')[0] ?? sc.sku;
+                  const sev =
+                    sc.coverDays !== null && sc.coverDays < 3
+                      ? 'crit'
+                      : sc.coverDays !== null && sc.coverDays < 7
+                        ? 'warn'
+                        : undefined;
+                  const label =
+                    sc.coverDays === null
+                      ? '∞'
+                      : sc.coverDays > 365
+                        ? 'over 1 yr'
+                        : `${Math.round(sc.coverDays)}d`;
+                  return (
+                    <span key={sc.sku} class="hs-cover-item" data-severity={sev}>
+                      {shortSku} {label}
+                    </span>
+                  );
+                })}
+              </span>
+            </ExplainPopover>
           </div>
-          <div class="hs-cover-list">
-            {(kpi?.spareCover ?? []).map((sc) => {
-              const shortSku = sc.sku.split('-')[0] ?? sc.sku;
-              const sev =
-                sc.coverDays !== null && sc.coverDays < 3
-                  ? 'crit'
-                  : sc.coverDays !== null && sc.coverDays < 7
-                    ? 'warn'
-                    : 'ok';
-              return (
-                <span key={sc.sku} class="hs-cover-pill" data-severity={sev}>
-                  {shortSku} {sc.coverDays !== null ? `${Math.round(sc.coverDays)}d` : '∞'}
-                </span>
-              );
-            })}
-          </div>
-        </div>
+        )}
 
-        {/* KPI 5: Lots on Hold */}
-        <div class="hs-kpi-cell">
-          <div class="hs-kpi-head">
-            <span class="hs-meta">LOTS ON HOLD</span>
-            <ExplainPopover spec={lotsExplain} buttonLabel="How Lots on Hold is computed" />
-          </div>
-          <div class="hs-kpi-value-row">
-            <span class="hs-num-hero" style={{ color: (kpi?.lotsOnHold ?? 0) > 0 ? 'var(--hs-warn)' : undefined }}>
+        {/* KPI 5: Lots on hold */}
+        <div class="hs-kpi-inline">
+          <ExplainPopover spec={lotsExplain} buttonLabel="Lots on hold — How computed">
+            <span
+              class="hs-kpi-inline-val hs-explain-dotted"
+              data-severity={(kpi?.lotsOnHold ?? 0) > 0 ? 'warn' : undefined}
+            >
               {kpi?.lotsOnHold ?? 0}
             </span>
-            <span class="hs-kpi-sub">β-Binomial</span>
-          </div>
+            <span>{(kpi?.lotsOnHold ?? 0) === 1 ? 'lot on hold' : 'lots on hold'}</span>
+          </ExplainPopover>
         </div>
 
-        {/* KPI 6: NetBox Pending */}
-        <div class="hs-kpi-cell">
-          <div class="hs-kpi-head">
-            <span class="hs-meta">NETBOX PENDING</span>
-            <ExplainPopover spec={netboxExplain} buttonLabel="How NetBox Pending is computed" />
-          </div>
-          <div class="hs-kpi-value-row">
-            <span class="hs-num-hero">{kpi?.netboxPending ?? 0}</span>
-            <span class="hs-kpi-sub">Zero-egress</span>
-          </div>
+        {/* KPI 6: NetBox pending */}
+        <div class="hs-kpi-inline">
+          <ExplainPopover spec={netboxExplain} buttonLabel="NetBox changes pending — How computed">
+            <span class="hs-kpi-inline-val hs-explain-dotted">{kpi?.netboxPending ?? 0}</span>
+            <span>NetBox pending</span>
+          </ExplainPopover>
         </div>
       </section>
 
-      {/* 3. MAIN STAGE + PUSH RIGHT DRAWER (`420 px`, ZERO FLOATING OCCLUSION) */}
+      {/* 3. MAIN STAGE + TRANSFORM-ONLY FLIP PUSH DRAWER */}
       <main
         id="hs-main-stage"
         tabIndex={-1}
@@ -911,25 +1239,28 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         <div class="hs-stage-col">
           {bayToast && (
             <div class="hs-toast-bar" role="status">
-              <span>
-                <StateGlyphSvg kind="BAY_SLASH" size={12} color="var(--hs-bay)" /> {bayToast.message}
+              <span class="hs-row">
+                <StateGlyphSvg kind="BAY_SLASH" size={12} color="var(--hs-bay)" />
+                <span>{bayToast.message}</span>
               </span>
-              <div style={{ display: 'flex', gap: '6px' }}>
+              <div class="hs-row">
                 <button
                   type="button"
-                  class="hs-btn hs-btn-primary"
+                  class="hs-btn hs-btn-sm"
                   onClick={() => {
                     const idx = model?.slotIndexByPath.get(bayToast.slotPath);
-                    if (idx !== undefined) {
-                      triggerFlyTo(idx);
-                      selectSlotIndex(idx, false, true);
-                    }
+                    if (idx !== undefined) jumpToSlotIdx(idx);
                     setBayToast(null);
                   }}
                 >
                   View bay
                 </button>
-                <button type="button" class="hs-btn hs-btn-icon" onClick={() => setBayToast(null)}>
+                <button
+                  type="button"
+                  class="hs-btn hs-btn-quiet hs-btn-icon"
+                  aria-label="Dismiss"
+                  onClick={() => setBayToast(null)}
+                >
                   ×
                 </button>
               </div>
@@ -937,68 +1268,99 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
           )}
 
           {loadError && (
-            <div class="hs-toast-bar" style={{ borderColor: 'var(--hs-fault)' }} role="alert">
-              <span style={{ color: 'var(--hs-fault)' }}>{loadError}</span>
-              <button type="button" class="hs-btn" onClick={() => void fetchData(activeHall)}>
+            <div class="hs-toast-bar" role="alert">
+              <span class="hs-text-fault">{loadError}</span>
+              <button type="button" class="hs-btn hs-btn-sm" onClick={() => void fetchData(activeHall)}>
                 Retry
               </button>
             </div>
           )}
 
           {searchNotice && (
-            <div class="hs-toast-bar" style={{ borderColor: 'var(--hs-warn)' }} role="status">
-              <span class="hs-meta">{searchNotice}</span>
-              <button type="button" class="hs-btn hs-btn-icon" onClick={() => setSearchNotice(null)}>
+            <div class="hs-toast-bar" role="status">
+              <span class="hs-label">{searchNotice}</span>
+              <button
+                type="button"
+                class="hs-btn hs-btn-quiet hs-btn-icon"
+                aria-label="Dismiss"
+                onClick={() => setSearchNotice(null)}
+              >
                 ×
               </button>
             </div>
           )}
 
           {logCommitNotice && (
-            <div class="hs-toast-bar" style={{ borderColor: 'var(--hs-bay)' }} role="status">
-              <span class="hs-meta">{logCommitNotice}</span>
-              <button type="button" class="hs-btn hs-btn-icon" onClick={() => setLogCommitNotice(null)}>
+            <div class="hs-toast-bar" role="status">
+              <span class="hs-label">{logCommitNotice}</span>
+              <button
+                type="button"
+                class="hs-btn hs-btn-quiet hs-btn-icon"
+                aria-label="Dismiss"
+                onClick={() => setLogCommitNotice(null)}
+              >
                 ×
               </button>
             </div>
           )}
 
           {loading ? (
-            <div class="hs-panel-surface">
-              <div class="hs-meta">Initializing HOTSWAP-THERMAL fleet state…</div>
+            <div class="hs-tab-scroll">
+              <div class="hs-label">Loading hall telemetry…</div>
+              <div class="hs-skel hs-p-3">Loading rack wall</div>
             </div>
           ) : loadError && !bootstrap ? (
-            <div class="hs-panel-surface">
-              <div class="hs-banner">
-                <div>
-                  <div class="hs-meta">BOOTSTRAP FAILED</div>
-                  <div style={{ fontSize: '14px', fontWeight: 600 }}>
-                    Unable to load fleet state from Forge backend. Retry or verify Jira Settings (gear icon) → Apps → HOTSWAP-THERMAL Setup.
-                  </div>
+            <div class="hs-tab-scroll">
+              <div class="hs-col">
+                <h2 class="hs-title">Unable to load fleet state</h2>
+                <p class="hs-lead">
+                  Check the connection to the Forge backend or verify configuration in HOTSWAP-THERMAL Setup.
+                </p>
+                <div class="hs-row">
+                  <button type="button" class="hs-btn hs-btn-primary" onClick={() => void fetchData(activeHall)}>
+                    Retry
+                  </button>
                 </div>
-                <button type="button" class="hs-btn hs-btn-primary" onClick={() => void fetchData(activeHall)}>
-                  Retry Bootstrap
-                </button>
               </div>
             </div>
           ) : !bootstrap?.configured ? (
-            <div class="hs-panel-surface">
-              <div class="hs-banner">
-                <div>
-                  <div class="hs-meta">SETUP REQUIRED</div>
-                  <div style={{ fontSize: '14px', fontWeight: 600 }}>
-                    Open Jira Settings (gear icon) → Apps → HOTSWAP-THERMAL Setup to configure Ops Project, Keys, and Seed the 2,048-GPU Hall.
-                  </div>
+            /* Empty state before seed (`UI-V2-04`) */
+            <div class="hs-tab-scroll" data-testid="global-empty-setup">
+              <div class="hs-col-lg">
+                <h2 class="hs-title">No hall data yet.</h2>
+                <p class="hs-lead">
+                  {bootstrap?.permissions?.ADMINISTER
+                    ? 'Seed the 2,048-GPU demo hall in Setup. It takes about 90 seconds.'
+                    : 'Ask a Jira admin to run HOTSWAP-THERMAL Setup.'}
+                </p>
+                <div class="hs-row-wrap">
+                  {bootstrap?.permissions?.ADMINISTER && (
+                    <button
+                      type="button"
+                      class="hs-btn hs-btn-primary"
+                      onClick={() =>
+                        void navigateToForgeModule('hotswap-admin').then((ok) => {
+                          if (!ok) {
+                            setSetupNavHint('Open Jira Settings → Apps → HOTSWAP-THERMAL Setup.');
+                          }
+                        })
+                      }
+                      data-testid="btn-open-setup"
+                    >
+                      Open setup
+                    </button>
+                  )}
+                  <button type="button" class="hs-btn" onClick={() => void fetchData(activeHall)}>
+                    Check again
+                  </button>
                 </div>
-                <button type="button" class="hs-btn hs-btn-primary" onClick={() => void fetchData(activeHall)}>
-                  Re-check Setup
-                </button>
+                {setupNavHint && <div class="hs-note">{setupNavHint}</div>}
               </div>
             </div>
           ) : activeTab === 'COMMAND' && model ? (
             <>
-              {/* Command Action Toolbar (Solve, Arrows, Hall Tilt, Cert, Random Cascade, `?`) */}
-              <div class="hs-cmd-toolbar">
+              {/* Single-row 44px Command Bar (NEVER wraps; overflow moves to More — UI-V2-03) */}
+              <div class="hs-cmd-bar" data-testid="command-bar">
                 <div class="hs-cmd-group">
                   <button
                     type="button"
@@ -1007,323 +1369,230 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
                     onClick={() => void runSolve()}
                     data-testid="btn-solve"
                   >
-                    {solving ? 'Solving…' : 'Solve (S)'}
+                    {solving ? 'Planning…' : 'Plan swaps'} <kbd>S</kbd>
                   </button>
 
-                  <div class="hs-seg" role="group" aria-label="Assignment arrow mode">
-                    {(['GREEDY', 'OPTIMAL', 'BOTH'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        class="hs-seg-btn"
-                        aria-pressed={arrowMode === m ? 'true' : 'false'}
-                        onClick={() => setArrowMode(m)}
-                      >
-                        {m}
-                      </button>
-                    ))}
-                  </div>
+                  {/* Greedy | Certified | Both toggle — appears ONLY once a plan exists; moves to More when stage < 560px (`UI-D2`, B7) */}
+                  {plan && stageWidthPx >= 560 && (
+                    <div class="hs-seg" role="group" aria-label="Plan arc view">
+                      {(
+                        [
+                          ['GREEDY', 'Greedy'],
+                          ['OPTIMAL', 'Certified'],
+                          ['BOTH', 'Both'],
+                        ] as const
+                      ).map(([mode, lbl]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          class="hs-seg-btn"
+                          aria-pressed={arrowMode === mode ? 'true' : 'false'}
+                          onClick={() => setArrowMode(mode)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
-                  <button
-                    type="button"
-                    class={`hs-btn ${tilted ? 'hs-btn-active' : ''}`}
-                    aria-pressed={tilted ? 'true' : 'false'}
-                    onClick={() => setTilted((prev) => !prev)}
-                    data-testid="btn-hall-tilt"
-                  >
-                    {tilted ? 'Tilt ON (T)' : 'Hall Tilt (T)'}
-                  </button>
+                  <FilterPopover model={model} filters={filters} onChange={setFilters} />
 
-                  {plan?.waveId && plan.certificate && (
-                    <button
-                      type="button"
-                      class={`hs-btn ${drawerMode === 'CERT' ? 'hs-btn-active' : ''}`}
-                      onClick={() => setDrawerMode('CERT')}
-                      data-testid="btn-open-cert"
-                    >
-                      Certificate (C)
+                  {/* Removable active filter pills on wide viewports */}
+                  {stageWidthPx >= 760 && activeFilterPills.length > 0 && (
+                    <div class="hs-active-filter-pills">
+                      {activeFilterPills.slice(0, 3).map((pill) => (
+                        <button key={pill.key} type="button" class="hs-filter-pill" onClick={pill.clear}>
+                          <span>{pill.label}</span>
+                          <span aria-hidden="true">×</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {stageWidthPx >= 560 && (
+                    <button type="button" class="hs-btn hs-btn-quiet" onClick={triggerFit} data-testid="btn-fit-wall">
+                      Fit
                     </button>
                   )}
 
-                  {bootstrap.halls && bootstrap.halls.length > 1 && (
-                    <select
-                      aria-label="Select hall"
-                      class="hs-input"
-                      value={activeHall}
-                      onChange={(e) => void fetchData((e.currentTarget as HTMLSelectElement).value)}
+                  {stageWidthPx >= 640 && (
+                    <button
+                      type="button"
+                      class={`hs-btn hs-btn-quiet ${tilted ? 'hs-btn-active' : ''}`}
+                      disabled={!tiltAllowed}
+                      title={reducedMotion ? 'Tilt view is disabled when reduced motion is preferred' : undefined}
+                      aria-pressed={tilted ? 'true' : 'false'}
+                      onClick={() => setTilted((prev) => !prev)}
+                      data-testid="btn-hall-tilt"
                     >
-                      {bootstrap.halls.map((h) => (
-                        <option key={h} value={h}>
-                          Hall {h}
-                        </option>
-                      ))}
-                    </select>
+                      Tilt view <kbd>T</kbd>
+                    </button>
                   )}
-                </div>
 
-                {/* Random Cascade Unscripted Toolbar (`05` §6.4: seed + count 8..20 + Generate) */}
-                <div class="hs-cmd-group">
-                  <label for="hs-cascade-seed" class="hs-meta">
-                    SEED
-                  </label>
-                  <input
-                    id="hs-cascade-seed"
-                    type="text"
-                    class="hs-input"
-                    style={{ width: '88px' }}
-                    value={cascadeSeed}
-                    onInput={(e) => setCascadeSeed((e.currentTarget as HTMLInputElement).value)}
-                  />
-                  <label for="hs-cascade-count" class="hs-meta">
-                    N
-                  </label>
-                  <input
-                    id="hs-cascade-count"
-                    type="number"
-                    min={8}
-                    max={20}
-                    class="hs-input"
-                    style={{ width: '52px' }}
-                    value={cascadeCount}
-                    onInput={(e) => setCascadeCount((e.currentTarget as HTMLInputElement).value)}
-                  />
-                  <button
-                    type="button"
-                    class="hs-btn"
-                    disabled={runningCascade || !bootstrap.permissions?.EDIT_ISSUES}
-                    onClick={() => void onRunCascade()}
-                    data-testid="btn-run-cascade"
-                  >
-                    {runningCascade ? 'Generating…' : 'Generate Cascade'}
-                  </button>
-                  {activeCascadeSeed !== null && (
-                    <span class="hs-chip hs-chip-opt" data-testid="active-cascade-seed">
-                      SEED {activeCascadeSeed}
+                  {plan?.waveId && plan.certificate && stageWidthPx >= 560 && (
+                    <button
+                      type="button"
+                      class={`hs-btn hs-btn-cert ${drawerMode === 'CERT' ? 'hs-btn-active' : ''}`}
+                      onClick={() => setDrawerMode('CERT')}
+                      data-testid="btn-open-cert"
+                    >
+                      Certificate <kbd>C</kbd>
+                    </button>
+                  )}
+
+                  {activeCascadeSeed !== null && stageWidthPx >= 560 && (
+                    <span class="hs-chip" data-testid="active-cascade-seed">
+                      Seed <span class="hs-id">{activeCascadeSeed}</span>
                     </span>
                   )}
-                  <button
-                    type="button"
-                    class="hs-btn hs-btn-icon"
-                    aria-label="Keyboard shortcuts"
-                    onClick={() => setShortcutsOpen(true)}
+                </div>
+
+                {/* Overflow More Menu: Random cascade + Shortcuts + narrow-screen overflowed controls (B7 zero clipping) */}
+                <div class="hs-cmd-group">
+                  <OverflowMenu
+                    label="More"
+                    ariaLabel="More rack wall actions"
+                    triggerClass="hs-btn hs-btn-quiet"
+                    triggerTestId="btn-cmd-more"
+                    panelWidth={260}
+                    panelHeight={300}
                   >
-                    ?
-                  </button>
+                    {(close) => (
+                      <div class="hs-col-tight">
+                        {plan && stageWidthPx < 560 && (
+                          <div class="hs-col-tight hs-rule-bottom">
+                            <span class="hs-note">Plan arc view</span>
+                            <div class="hs-seg" role="group" aria-label="Plan arc view">
+                              {(
+                                [
+                                  ['GREEDY', 'Greedy'],
+                                  ['OPTIMAL', 'Certified'],
+                                  ['BOTH', 'Both'],
+                                ] as const
+                              ).map(([mode, lbl]) => (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  class="hs-seg-btn"
+                                  aria-pressed={arrowMode === mode ? 'true' : 'false'}
+                                  onClick={() => {
+                                    setArrowMode(mode);
+                                    close();
+                                  }}
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {stageWidthPx < 560 && (
+                          <button
+                            type="button"
+                            class="hs-btn hs-btn-quiet"
+                            onClick={() => {
+                              triggerFit();
+                              close();
+                            }}
+                          >
+                            Fit wall
+                          </button>
+                        )}
+                        {plan?.waveId && plan.certificate && stageWidthPx < 560 && (
+                          <button
+                            type="button"
+                            class="hs-btn hs-btn-cert"
+                            onClick={() => {
+                              setDrawerMode('CERT');
+                              close();
+                            }}
+                          >
+                            Certificate (C)
+                          </button>
+                        )}
+                        {activeCascadeSeed !== null && stageWidthPx < 560 && (
+                          <span class="hs-chip" data-testid="active-cascade-seed">
+                            Seed <span class="hs-id">{activeCascadeSeed}</span>
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          class="hs-btn hs-btn-quiet"
+                          disabled={!bootstrap.permissions?.EDIT_ISSUES}
+                          onClick={() => {
+                            setCascadeDialogOpen(true);
+                            close();
+                          }}
+                          data-testid="btn-open-cascade"
+                        >
+                          Random cascade…
+                        </button>
+                        <button
+                          type="button"
+                          class="hs-btn hs-btn-quiet"
+                          onClick={() => {
+                            setShortcutsOpen(true);
+                            close();
+                          }}
+                        >
+                          Shortcuts (?)
+                        </button>
+                        {countActiveFilters(filters) > 0 && (
+                          <button
+                            type="button"
+                            class="hs-btn hs-btn-quiet"
+                            onClick={() => {
+                              setFilters(DEFAULT_FILTERS);
+                              close();
+                            }}
+                          >
+                            Clear filters
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </OverflowMenu>
                 </div>
               </div>
 
-              {/* Filter Bar: State, Axis, SKU, Cooling, Lot Status, Job Domain, Drift Verdict (`05` §6.3) */}
-              <div class="hs-filter-bar" role="toolbar" aria-label="Rack Wall filters">
-                <button
-                  type="button"
-                  class="hs-filter-chip"
-                  aria-pressed={filters.slotState === 'FAULTED' ? 'true' : 'false'}
-                  onClick={() =>
-                    setFilters((f) => ({ ...f, slotState: f.slotState === 'FAULTED' ? 'ALL' : 'FAULTED' }))
-                  }
-                >
-                  <StateGlyphSvg kind="FAULT_X" size={10} color="var(--hs-fault)" /> Faulted
-                  <span class="hs-filter-count">{filterCounts.faulted}</span>
-                </button>
-                <button
-                  type="button"
-                  class="hs-filter-chip"
-                  aria-pressed={filters.slotState === 'WARN' ? 'true' : 'false'}
-                  onClick={() => setFilters((f) => ({ ...f, slotState: f.slotState === 'WARN' ? 'ALL' : 'WARN' }))}
-                >
-                  <StateGlyphSvg kind="WARN_BANG" size={10} color="var(--hs-warn)" /> Warn
-                  <span class="hs-filter-count">{filterCounts.warn}</span>
-                </button>
-                <button
-                  type="button"
-                  class="hs-filter-chip"
-                  aria-pressed={filters.slotState === 'SWAP_IN_PROGRESS' ? 'true' : 'false'}
-                  onClick={() =>
-                    setFilters((f) => ({
-                      ...f,
-                      slotState: f.slotState === 'SWAP_IN_PROGRESS' ? 'ALL' : 'SWAP_IN_PROGRESS',
-                    }))
-                  }
-                >
-                  <StateGlyphSvg kind="SWAP_ARROWS" size={10} /> Swap
-                  <span class="hs-filter-count">{filterCounts.swap}</span>
-                </button>
-                <button
-                  type="button"
-                  class="hs-filter-chip"
-                  aria-pressed={filters.bayOnly ? 'true' : 'false'}
-                  onClick={() => setFilters((f) => ({ ...f, bayOnly: !f.bayOnly }))}
-                >
-                  <StateGlyphSvg kind="BAY_SLASH" size={10} color="var(--hs-bay)" /> Bay Quar
-                  <span class="hs-filter-count">{filterCounts.bay}</span>
-                </button>
-                <button
-                  type="button"
-                  class="hs-filter-chip"
-                  aria-pressed={filters.cooling === 'LIQUID_CDU' ? 'true' : 'false'}
-                  onClick={() =>
-                    setFilters((f) => ({
-                      ...f,
-                      cooling: f.cooling === 'LIQUID_CDU' ? 'ALL' : 'LIQUID_CDU',
-                    }))
-                  }
-                >
-                  Liquid CDU <span class="hs-filter-count">{filterCounts.liquid}</span>
-                </button>
-                <button
-                  type="button"
-                  class="hs-filter-chip"
-                  aria-pressed={filters.driftOverlay ? 'true' : 'false'}
-                  onClick={() => setFilters((f) => ({ ...f, driftOverlay: !f.driftOverlay }))}
-                >
-                  Drift Overlay <span class="hs-filter-count">{filterCounts.drift}</span>
-                </button>
+              {/* First-run Start-here guidance strip (32px, auto-hides on first Solve — UI-V2-04) */}
+              {!startStripHidden && !plan && (
+                <div class="hs-start-strip" data-testid="start-here-strip">
+                  <span>
+                    Start here: click a red cell to inspect why it faulted, then press <kbd>S</kbd> to plan swaps.
+                  </span>
+                  <button
+                    type="button"
+                    class="hs-btn hs-btn-quiet hs-btn-sm"
+                    onClick={() => {
+                      setStartStripHidden(true);
+                      writeStartStripDismissed();
+                    }}
+                  >
+                    Hide
+                  </button>
+                </div>
+              )}
 
-                <select
-                  aria-label="Filter by fault axis"
-                  class="hs-input"
-                  style={{ minBlockSize: '24px', padding: '1px 6px' }}
-                  value={filters.axis}
-                  onChange={(e) =>
-                    setFilters((f) => ({ ...f, axis: (e.currentTarget as HTMLSelectElement).value as FaultAxis | 'ALL' }))
-                  }
-                >
-                  <option value="ALL">Axis: All</option>
-                  <option value="CARD_HW">CARD_HW</option>
-                  <option value="SLOT_HW">SLOT_HW</option>
-                  <option value="APP_IGNORED">APP_IGNORED</option>
-                  <option value="UNMAPPED">UNMAPPED</option>
-                </select>
-
-                <select
-                  aria-label="Filter by SKU"
-                  class="hs-input"
-                  style={{ minBlockSize: '24px', padding: '1px 6px' }}
-                  value={filters.sku}
-                  onChange={(e) => setFilters((f) => ({ ...f, sku: (e.currentTarget as HTMLSelectElement).value }))}
-                >
-                  <option value="ALL">SKU: All</option>
-                  {model.skus.map((sku) => (
-                    <option key={sku} value={sku}>
-                      {sku}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  aria-label="Filter by lot status"
-                  class="hs-input"
-                  style={{ minBlockSize: '24px', padding: '1px 6px' }}
-                  value={filters.lotStatus}
-                  onChange={(e) =>
-                    setFilters((f) => ({
-                      ...f,
-                      lotStatus: (e.currentTarget as HTMLSelectElement).value as LotStatus | 'ALL',
-                    }))
-                  }
-                >
-                  <option value="ALL">Lot: All</option>
-                  <option value="QUARANTINED">Lot Quarantined</option>
-                  <option value="WATCH">Lot Watch</option>
-                  <option value="OK">Lot OK</option>
-                </select>
-
-                <select
-                  aria-label="Filter by job domain"
-                  class="hs-input"
-                  style={{ minBlockSize: '24px', padding: '1px 6px' }}
-                  value={filters.domainId}
-                  onChange={(e) => setFilters((f) => ({ ...f, domainId: (e.currentTarget as HTMLSelectElement).value }))}
-                >
-                  <option value="ALL">Job: All</option>
-                  {model.domains.filter(Boolean).map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  aria-label="Filter by drift verdict"
-                  class="hs-input"
-                  style={{ minBlockSize: '24px', padding: '1px 6px' }}
-                  value={filters.driftVerdict}
-                  onChange={(e) =>
-                    setFilters((f) => ({
-                      ...f,
-                      driftVerdict: (e.currentTarget as HTMLSelectElement).value as DriftVerdict | 'ALL',
-                    }))
-                  }
-                >
-                  <option value="ALL">Drift: All</option>
-                  <option value="NETBOX_STALE">NETBOX_STALE</option>
-                  <option value="UNRECORDED_SWAP">UNRECORDED_SWAP</option>
-                  <option value="WALKDOWN_REQ">WALKDOWN_REQ</option>
-                  <option value="CONFLICT_3WAY">CONFLICT_3WAY</option>
-                  <option value="CONVERGED_UNOBSERVED">CONVERGED_UNOBSERVED</option>
-                  <option value="UNVERIFIED_DIVERGENCE">UNVERIFIED_DIVERGENCE</option>
-                </select>
-
-                <select
-                  aria-label="Filter by cooling"
-                  class="hs-input"
-                  style={{ minBlockSize: '24px', padding: '1px 6px' }}
-                  value={filters.cooling}
-                  onChange={(e) =>
-                    setFilters((f) => ({
-                      ...f,
-                      cooling: (e.currentTarget as HTMLSelectElement).value as CoolingClass | 'ALL',
-                    }))
-                  }
-                >
-                  <option value="ALL">Cooling: All</option>
-                  <option value="AIR">AIR</option>
-                  <option value="LIQUID_CDU">LIQUID_CDU</option>
-                </select>
-
-                <select
-                  aria-label="Filter by slot state"
-                  class="hs-input"
-                  style={{ minBlockSize: '24px', padding: '1px 6px' }}
-                  value={filters.slotState}
-                  onChange={(e) =>
-                    setFilters((f) => ({
-                      ...f,
-                      slotState: (e.currentTarget as HTMLSelectElement).value as SlotState | 'ALL',
-                    }))
-                  }
-                >
-                  <option value="ALL">State: All</option>
-                  <option value="HEALTHY">HEALTHY</option>
-                  <option value="WARN">WARN</option>
-                  <option value="FAULTED">FAULTED</option>
-                  <option value="SWAP_IN_PROGRESS">SWAP_IN_PROGRESS</option>
-                  <option value="EMPTY">EMPTY</option>
-                </select>
-
-                <button
-                  type="button"
-                  class="hs-filter-chip"
-                  onClick={() => setFilters(DEFAULT_FILTERS)}
-                >
-                  Reset
-                </button>
-              </div>
-
-              {/* 60fps Hybrid 2,048-GPU Rack Wall */}
+              {/* 60fps Hybrid 2,048-GPU Rack Wall + 28px Legend + 112px Text Cage Rail */}
               <RackWall
                 model={model}
                 filters={filters}
+                onFiltersChange={setFilters}
                 selectedIndex={selectedIndex}
                 multiSelected={multiSelected}
                 verifiedIndices={verifiedIndices}
                 optimalAssignments={plan?.assignments ?? []}
                 greedyAssignments={plan?.greedyAssignments ?? []}
+                planSavingsCents={plan?.savings?.objectiveCents ?? null}
                 arrowMode={plan ? arrowMode : 'NONE'}
-                tilted={tilted}
+                tilted={tilted && tiltAllowed}
                 drawerOpen={drawerMode !== 'NONE'}
+                slotDrawerOpen={drawerMode === 'SLOT'}
                 pulses={pulses}
                 flyToTarget={flyToTarget}
+                fitSeq={fitSeq}
+                onStageWidthChange={setStageWidthPx}
                 onSelectCell={(idx, multi) => selectSlotIndex(idx, multi, true)}
                 onLassoSelect={(indices) => {
                   setMultiSelected(new Set(indices));
@@ -1339,32 +1608,34 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
               />
             </>
           ) : lazyTabComp ? (
-            (() => {
-              const TabComp = lazyTabComp;
-              return (
-                <TabComp
-                  hall={activeHall}
-                  opsProjectKey={bootstrap.opsProjectKey}
-                  jsmAvailable={Boolean(bootstrap.jsmAvailable)}
-                  canEdit={Boolean(bootstrap.permissions?.EDIT_ISSUES)}
-                  isAdmin={Boolean(bootstrap.permissions?.ADMINISTER)}
-                  capabilities={bootstrap.capabilities}
-                  rtMode={rtMode}
-                  onNavigateToSlot={handleNavigateToSlot}
-                  onActivateDriftOverlay={handleActivateDriftOverlay}
-                  onLogCommitted={handleLogCommitted}
-                  onRefreshFleet={() => void fetchData(activeHall)}
-                />
-              );
-            })()
+            <div class="hs-stage-col hs-tab-panel-fade" key={activeTab}>
+              {(() => {
+                const TabComp = lazyTabComp;
+                return (
+                  <TabComp
+                    hall={activeHall}
+                    opsProjectKey={bootstrap.opsProjectKey}
+                    jsmAvailable={Boolean(bootstrap.jsmAvailable)}
+                    canEdit={Boolean(bootstrap.permissions?.EDIT_ISSUES)}
+                    isAdmin={Boolean(bootstrap.permissions?.ADMINISTER)}
+                    capabilities={bootstrap.capabilities}
+                    rtMode={rtMode}
+                    onNavigateToSlot={handleNavigateToSlot}
+                    onActivateDriftOverlay={handleActivateDriftOverlay}
+                    onLogCommitted={handleLogCommitted}
+                    onRefreshFleet={() => void fetchData(activeHall)}
+                  />
+                );
+              })()}
+            </div>
           ) : (
-            <div class="hs-panel-surface">
-              <span class="hs-meta">Loading sheet…</span>
+            <div class="hs-tab-scroll">
+              <span class="hs-label">Loading sheet…</span>
             </div>
           )}
         </div>
 
-        {/* PUSH RIGHT DRAWER (420 px, never occludes GPU cells — UI-D2) */}
+        {/* PUSH RIGHT DRAWER (`clamp(320px, 32vw, 400px)`, transform FLIP, never occludes GPUs) */}
         {activeTab === 'COMMAND' && drawerMode === 'SLOT' && selectedSlotPath && (
           <SlotDrawer
             slotPath={selectedSlotPath}
@@ -1387,19 +1658,12 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         {activeTab === 'COMMAND' && drawerMode === 'PLAN' && plan && (
           <SolvePlanDrawer
             plan={plan}
-            arrowMode={arrowMode}
-            tilted={tilted}
             activeCascadeSeed={activeCascadeSeed}
             canEdit={Boolean(bootstrap?.permissions?.EDIT_ISSUES)}
-            onArrowModeChange={(m) => setArrowMode(m)}
-            onToggleTilt={() => setTilted((prev) => !prev)}
             onOpenCertificate={() => setDrawerMode('CERT')}
             onSelectSlot={(sp) => {
               const idx = model?.slotIndexByPath.get(sp);
-              if (idx !== undefined) {
-                triggerFlyTo(idx);
-                selectSlotIndex(idx, false, true);
-              }
+              if (idx !== undefined) jumpToSlotIdx(idx);
             }}
             onWaveCommitted={() => void fetchData(activeHall)}
             onClose={closeDrawer}
@@ -1415,38 +1679,48 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
         )}
       </main>
 
-      {/* 4. BOTTOM EVENT TICKER (28 px, last 20 realtime hints + measured `hint X ms` stamp) */}
+      {/* 4. BOTTOM EVENT TICKER (24px clean live ticker, dev rAF only under ?debug) */}
       <footer class="hs-ticker" aria-label="Realtime event ticker" data-testid="event-ticker">
-        <span style={{ color: 'var(--hs-optimal)', fontWeight: 600 }}>EVENT LOG</span>
-        {ticker.length === 0 ? (
-          <span style={{ color: 'var(--hs-text-3)' }}>
-            Listening on hotswap.v1.fleet · 0 idle rAF frames · Press ? for keyboard map
+        <div class="hs-ticker-stream">
+          <span class="hs-row hs-shrink-0">
+            <span class="hs-status-dot" data-mode={rtMode} aria-hidden="true" />
+            <span>{rtStatusLabel}</span>
           </span>
-        ) : (
-          ticker.map((item) => (
-            <span key={item.hint.eventId} class="hs-ticker-item">
-              <strong style={{ color: 'var(--hs-text-1)' }}>{item.hint.type}</strong>
-              {item.hint.refs.slotPaths?.[0] && <span>{item.hint.refs.slotPaths[0]}</span>}
-              {item.hint.refs.waveId && <span>W:{item.hint.refs.waveId.slice(0, 8)}</span>}
-              {item.latencyMs !== null && (
-                <span style={{ color: 'var(--hs-verified)' }}>hint {item.latencyMs} ms</span>
-              )}
+          {ticker.length === 0 ? (
+            <span class="hs-note">
+              Waiting for fleet events{debugRaf ? ' · 0 idle rAF frames' : ''}
             </span>
-          ))
-        )}
+          ) : (
+            ticker.slice(0, 3).map((item) => (
+              <span key={item.hint.eventId} class="hs-ticker-item">
+                <strong class="hs-ink-1">{item.hint.type}</strong>
+                {item.hint.refs.slotPaths?.[0] && <span class="hs-id">{item.hint.refs.slotPaths[0]}</span>}
+                {item.hint.refs.waveId && <span class="hs-id">{item.hint.refs.waveId.slice(0, 8)}</span>}
+                {item.latencyMs !== null && <span class="hs-text-ok">hint {item.latencyMs} ms</span>}
+              </span>
+            ))
+          )}
+        </div>
+        <button
+          type="button"
+          class="hs-btn hs-btn-quiet hs-btn-sm hs-shrink-0"
+          onClick={() => setShortcutsOpen(true)}
+        >
+          <kbd>?</kbd> Shortcuts
+        </button>
       </footer>
 
       {/* 600ms KPI Hairline Causality Leader Overlay (UI-D6 Beat 5) */}
       {causalityLine && (
-        <svg class="hs-causality-leader" aria-hidden="true">
+        <svg class="hs-causality-leader" aria-hidden="true" data-testid="causality-leader">
           <polyline
             points={`${causalityLine.x0},${causalityLine.y0} ${causalityLine.x0},${(causalityLine.y0 + causalityLine.y1) * 0.5} ${causalityLine.x1},${causalityLine.y1}`}
             fill="none"
-            stroke="var(--hs-optimal)"
+            stroke="var(--hs-ink-1)"
             stroke-width="1"
             stroke-dasharray="4 2"
           />
-          <circle cx={causalityLine.x1} cy={causalityLine.y1} r="3.5" fill="var(--hs-optimal)" />
+          <circle cx={causalityLine.x1} cy={causalityLine.y1} r="3.5" fill="var(--hs-ink-1)" />
         </svg>
       )}
 
@@ -1464,6 +1738,78 @@ export default function GlobalPage({ history, cspViolations, realtimeTransport }
           <circle cx={logBeamLine.x1} cy={logBeamLine.y1} r="4" fill="var(--hs-bay)" />
         </svg>
       )}
+
+      {/* Random Cascade Native Dialog (`More -> Random cascade…`) */}
+      <dialog
+        ref={cascadeDlgRef}
+        class="hs-dialog"
+        aria-labelledby="hs-cascade-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          setCascadeDialogOpen(false);
+        }}
+      >
+        <div class="hs-dialog-head">
+          <h2 id="hs-cascade-title" class="hs-section-title">
+            Random cascade
+          </h2>
+          <button
+            type="button"
+            class="hs-btn hs-btn-quiet hs-btn-icon"
+            aria-label="Dismiss"
+            onClick={() => setCascadeDialogOpen(false)}
+          >
+            ×
+          </button>
+        </div>
+        <div class="hs-dialog-body hs-col">
+          <p class="hs-label hs-m-0">
+            Injects deterministic unscripted hardware faults from any seed, then runs the certified min-cost flow solver.
+          </p>
+          <div class="hs-grid-2">
+            <div class="hs-col-tight">
+              <label for="hs-cascade-seed" class="hs-label">
+                Seed
+              </label>
+              <input
+                id="hs-cascade-seed"
+                type="text"
+                class="hs-input hs-id"
+                value={cascadeSeed}
+                onInput={(e) => setCascadeSeed((e.currentTarget as HTMLInputElement).value)}
+              />
+            </div>
+            <div class="hs-col-tight">
+              <label for="hs-cascade-count" class="hs-label">
+                Number of faults (8–20)
+              </label>
+              <input
+                id="hs-cascade-count"
+                type="number"
+                min={8}
+                max={20}
+                class="hs-input hs-id"
+                value={cascadeCount}
+                onInput={(e) => setCascadeCount((e.currentTarget as HTMLInputElement).value)}
+              />
+            </div>
+          </div>
+          <div class="hs-row-between hs-mt-2">
+            <button type="button" class="hs-btn hs-btn-quiet" onClick={() => setCascadeDialogOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="hs-btn hs-btn-primary"
+              disabled={runningCascade || !bootstrap?.permissions?.EDIT_ISSUES}
+              onClick={() => void onRunCascade()}
+              data-testid="btn-run-cascade"
+            >
+              {runningCascade ? 'Generating cascade…' : 'Generate cascade'}
+            </button>
+          </div>
+        </div>
+      </dialog>
 
       <ShortcutDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>

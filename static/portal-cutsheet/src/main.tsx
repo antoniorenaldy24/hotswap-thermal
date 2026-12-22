@@ -57,7 +57,7 @@ export function PortalCutSheetApp({ retryBaseDelayMs = 400 }: PortalCutSheetAppP
   }, [loadCutSheet]);
 
   return (
-    <main class="hs-panel-surface" style={{ padding: '10px' }} aria-label="Remote Hands Cut-Sheet">
+    <main class="hs-panel-surface hs-p-3" aria-label="Remote hands cut-sheet">
       {loading && (
         <div class="hs-portal-section" role="status">
           <span class="hs-meta">Loading request cut-sheet…</span>
@@ -79,8 +79,8 @@ export function PortalCutSheetApp({ retryBaseDelayMs = 400 }: PortalCutSheetAppP
       {sheet && (
         <>
           {sheet.isLicensedAgentPreview && (
-            <div class="hs-portal-banner" role="status" style={{ marginBottom: '8px' }}>
-              <span class="hs-meta">LICENSED AGENT PREVIEW · SCANS RECORDED WITH PORTAL CHANNEL</span>
+            <div class="hs-portal-banner" role="status">
+              <span class="hs-label">Licensed agent preview · Scans recorded with portal channel</span>
             </div>
           )}
           <PortalCutSheetView

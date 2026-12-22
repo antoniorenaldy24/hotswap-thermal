@@ -25,6 +25,8 @@ import AdminPage from '../../static/rack-wall/src/surfaces/AdminPage';
 import GlobalPage from '../../static/rack-wall/src/surfaces/GlobalPage';
 import IssuePanel from '../../static/rack-wall/src/surfaces/IssuePanel';
 import { SlotDrawer } from '../../static/rack-wall/src/command/SlotDrawer';
+import { ExplainPopover } from '../../static/shared/ExplainPopover';
+import { OverflowMenu } from '../../static/shared/OverflowMenu';
 
 function buildFixtureData() {
   const world = generateSeedWorld({ seed: 20261222, profile: 'S' });
@@ -371,17 +373,23 @@ describe('WP-11 DOM Integration Tests (T-UX-02, 03, 08, 09, 10..19)', () => {
       <GlobalPage history={null} cspViolations={[]} />,
     );
 
-    // 1. Wait for seeded Hall H1 + Drawing Set title block (`REV 0042`) + ARIA grid (`T-UX-03`)
+    // 1. Wait for seeded Hall H1 + Carbon Sheet masthead + ARIA grid with guaranteed initial focusable cell (`T-UX-03`, `§7`)
     await waitFor(() => {
-      expect(getByTestId('drawing-title-block').textContent).toContain('HALL H1');
-      expect(getByTestId('drawing-title-block').textContent).toContain('REV 0042');
-      expect(getByTestId('drawing-title-block').textContent).toContain('SHEET 1/5');
+      expect(getByTestId('drawing-title-block').textContent).toContain('Hall H1');
       expect(getByRole('grid')).toBeTruthy();
     });
+    expect(getByRole('grid').querySelector('[tabindex="0"]')).toBeTruthy();
     expect(getByTestId('kpi-capacity-value').textContent).toContain('$2,406.40/hr');
 
+    // Status popover exposes hall revision (`rev 0042`) & capabilities cleanly
+    fireEvent.click(getByTestId('cap-realtime-chip'));
+    await waitFor(() => {
+      expect(getByText(/rev 0042/i)).toBeTruthy();
+    });
+    fireEvent.keyDown(document, { key: 'Escape' });
+
     // 2. INV-15 Popover on Cage Dock shows admin-set tech_cap_swaps (`T-UX-08`, M8-P4)
-    const cageBtn = getByLabelText('Cage SPC-A capacity details');
+    const cageBtn = getByLabelText(/Cage SPC-A capacity details/i);
     fireEvent.click(cageBtn);
     await waitFor(() => {
       expect(getAllByText(/Tech capacity: 2 swaps per wave \(admin-set\)/i).length).toBeGreaterThanOrEqual(1);
@@ -389,24 +397,24 @@ describe('WP-11 DOM Integration Tests (T-UX-02, 03, 08, 09, 10..19)', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
 
     // 3. Toggle Spare Nodes Mode -> persists `CHECKPOINT_RESTART` & updates honest impact (`05` §6.2)
-    fireEvent.click(getByText('Available (Ckpt)'));
+    fireEvent.click(getByText('Available, restart from checkpoint'));
     await waitFor(() => {
       expect(setModeCalls).toContain('CHECKPOINT_RESTART');
       expect(getByTestId('kpi-capacity-value').textContent).toContain('$18.80/hr');
     });
 
     // 4. Search `/` flies to HERO_BAD_BAY_SLOT & opens Slot Inspector with Isometric Schematic Cutaway + APP_IGNORED strike-through
-    const searchInput = getByLabelText('Search GPU serial or slot path');
+    const searchInput = getByLabelText('Find slot or serial');
     fireEvent.input(searchInput, { target: { value: HERO_BAD_BAY_SLOT } });
     fireEvent.submit(searchInput.closest('form')!);
     await waitFor(() => {
       expect(getByTestId('slot-drawer')).toBeTruthy();
-      expect(getByText(/SCHEMATIC ·/i)).toBeTruthy();
-      expect(getByText('app-class — no hardware action')).toBeTruthy();
+      expect(getByText(/Schematic ·/i)).toBeTruthy();
+      expect(getByText('App-class error. No hardware action.')).toBeTruthy();
     });
 
     // 5. Keyboard `s` solves wave -> Solve Plan Drawer displays required Greedy baseline copy & certified badge (`T-UX-02`, `T-UX-12`)
-    // Also verify B5 (focused button Enter is NOT hijacked while a slot is selected) and B6 (Greedy arrows keep 6 4 dashes!)
+    // Also verify B5 (focused button Enter is NOT hijacked while a slot is selected) and B6 (Greedy arrows keep 4 4 dashes per v2.2!)
     const solveBtn = getByTestId('btn-solve');
     solveBtn.focus();
     const enterEv = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
@@ -421,7 +429,7 @@ describe('WP-11 DOM Integration Tests (T-UX-02, 03, 08, 09, 10..19)', () => {
     const greedyPaths = getByTestId('plan-arrows-svg').querySelectorAll('g[data-arrow-kind="GREEDY"] path');
     expect(greedyPaths.length).toBeGreaterThanOrEqual(1);
     for (const p of greedyPaths) {
-      expect(p.getAttribute('stroke-dasharray')).toBe('6 4');
+      expect(p.getAttribute('stroke-dasharray')).toBe('4 4');
       expect(p.classList.contains('hs-arrow-diff')).toBe(false);
     }
 
@@ -450,7 +458,7 @@ describe('WP-11 DOM Integration Tests (T-UX-02, 03, 08, 09, 10..19)', () => {
     await waitFor(() => {
       const fig = getByTestId('certificate-drawer').querySelector('[data-seal-status]');
       expect(fig?.getAttribute('data-seal-status')).toBe('FRACTURED');
-      expect(getByTestId('tamper-status').textContent).toContain('LOCAL TAMPER ACTIVE');
+      expect(getByTestId('tamper-status').textContent).toContain('The certificate no longer holds');
       const fracturedSegs = getByTestId('guilloche-segments').querySelectorAll('[data-fractured="true"]');
       expect(fracturedSegs.length).toBeGreaterThanOrEqual(1);
     });
@@ -462,10 +470,14 @@ describe('WP-11 DOM Integration Tests (T-UX-02, 03, 08, 09, 10..19)', () => {
       expect(queryByTestId('tamper-status')).toBeNull();
     });
 
-    // 8. Random Cascade generates & shows active seed pill (`05` §6.4)
+    // 8. Random Cascade opens from `More` menu & shows active seed pill (`05` §6.4)
+    fireEvent.click(getByTestId('btn-cmd-more'));
+    await waitFor(() => expect(getByTestId('btn-open-cascade')).toBeTruthy());
+    fireEvent.click(getByTestId('btn-open-cascade'));
+    await waitFor(() => expect(getByTestId('btn-run-cascade')).toBeTruthy());
     fireEvent.click(getByTestId('btn-run-cascade'));
     await waitFor(() => {
-      expect(getByTestId('active-cascade-seed').textContent).toContain('SEED 20261222');
+      expect(getByTestId('active-cascade-seed').textContent).toContain('Seed 20261222');
     });
   });
 
@@ -474,7 +486,7 @@ describe('WP-11 DOM Integration Tests (T-UX-02, 03, 08, 09, 10..19)', () => {
     const panel = render(<IssuePanel extension={{ issue: { key: 'ITO-42' } }} />);
     await waitFor(() => {
       expect(panel.getByText(/ITO-42/)).toBeTruthy();
-      expect(panel.getByText(/VERIFIED \(0 VIOLATIONS\)/)).toBeTruthy();
+      expect(panel.getByText(/Optimal ✓ Dual certificate verified, 0 violations/)).toBeTruthy();
     });
     panel.unmount();
 
@@ -501,7 +513,7 @@ describe('WP-11 DOM Integration Tests (T-UX-02, 03, 08, 09, 10..19)', () => {
     );
 
     await waitFor(() => {
-      expect(getByTestId('drawing-title-block').textContent).toContain('REV 0042');
+      expect(getByTestId('drawing-title-block').textContent).toContain('Hall H1');
       expect(pushHint).not.toBeNull();
     });
 
@@ -557,5 +569,66 @@ describe('WP-11 DOM Integration Tests (T-UX-02, 03, 08, 09, 10..19)', () => {
     expect(scopedBtn.textContent).toContain('H1.C1');
     fireEvent.click(scopedBtn);
     expect(receivedScopes).toEqual(['H1.C1']);
+  });
+
+  it('B2 regression: reopening ExplainPopover and OverflowMenu at the same trigger preserves --hs-pop-top and --hs-pop-left CSS vars', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 1200, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 700, configurable: true });
+    const rect = { top: 500, bottom: 528, left: 850, right: 980, width: 130, height: 28, x: 850, y: 500, toJSON: () => ({}) };
+
+    const popView = render(
+      <ExplainPopover
+        spec={{
+          metricId: 'test',
+          title: 'Test metric',
+          displayValue: '42',
+          formula: 'x = 42',
+          inputs: [],
+          intermediates: [],
+          assumptions: [],
+        }}
+        triggerTestId="b2-explain-btn"
+      />,
+    );
+    const btn = popView.getByTestId('b2-explain-btn');
+    vi.spyOn(btn, 'getBoundingClientRect').mockReturnValue(rect as DOMRect);
+
+    // Open #1 -> Close -> Open #2 at identical trigger coords
+    fireEvent.click(btn);
+    const panel1 = popView.container.querySelector('.hs-explain-panel') as HTMLElement;
+    const top1 = panel1.style.getPropertyValue('--hs-pop-top');
+    const left1 = panel1.style.getPropertyValue('--hs-pop-left');
+    expect(top1).toMatch(/^\d+px$/);
+    expect(left1).toMatch(/^\d+px$/);
+
+    fireEvent.click(btn); // close
+    expect(popView.container.querySelector('.hs-explain-panel')).toBeNull();
+
+    fireEvent.click(btn); // reopen at identical coords
+    const panel2 = popView.container.querySelector('.hs-explain-panel') as HTMLElement;
+    expect(panel2.style.getPropertyValue('--hs-pop-top')).toBe(top1);
+    expect(panel2.style.getPropertyValue('--hs-pop-left')).toBe(left1);
+    popView.unmount();
+
+    const menuView = render(
+      <OverflowMenu label="More" ariaLabel="More" triggerTestId="b2-menu-btn" panelTestId="b2-menu-panel">
+        {() => <div>Menu item</div>}
+      </OverflowMenu>,
+    );
+    const mBtn = menuView.getByTestId('b2-menu-btn');
+    vi.spyOn(mBtn, 'getBoundingClientRect').mockReturnValue(rect as DOMRect);
+
+    fireEvent.click(mBtn);
+    const mPanel1 = menuView.getByTestId('b2-menu-panel');
+    const mTop1 = mPanel1.style.getPropertyValue('--hs-pop-top');
+    const mLeft1 = mPanel1.style.getPropertyValue('--hs-pop-left');
+    expect(mTop1).toMatch(/^\d+px$/);
+    expect(mLeft1).toMatch(/^\d+px$/);
+
+    fireEvent.click(mBtn);
+    fireEvent.click(mBtn);
+    const mPanel2 = menuView.getByTestId('b2-menu-panel');
+    expect(mPanel2.style.getPropertyValue('--hs-pop-top')).toBe(mTop1);
+    expect(mPanel2.style.getPropertyValue('--hs-pop-left')).toBe(mLeft1);
   });
 });

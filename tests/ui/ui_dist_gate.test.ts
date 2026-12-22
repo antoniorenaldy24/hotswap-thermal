@@ -8,6 +8,7 @@ import {
   lintDistJsContent,
   lintHtmlContent,
 } from '../../tools/check-ui-dist';
+import { auditCopy, lintCopyText, lintRequiredSavingsBaseline } from '../../tools/copy-lint';
 
 describe('UI-D1 / UI-D8: check-ui-dist CSP, Art Direction & Budget Gate', () => {
   it('catches inline <style>, inline style="", inline <script>, absolute paths, and external URLs in HTML', () => {
@@ -28,18 +29,45 @@ describe('UI-D1 / UI-D8: check-ui-dist CSP, Art Direction & Budget Gate', () => 
     expect(errs.some((e) => e.includes('fonts.googleapis.com'))).toBe(true);
   });
 
-  it('catches banned Art-Direction CSS (glassmorphism, shadows, gradients) and external font URLs (UI-D1)', () => {
+  it('catches banned Carbon Sheet CSS (glass, shadows, gradients, uppercase, infinite, vh, non-allowlisted --hs-optimal & raw cyan hex) and external font URLs (UI-D1, UI-V2-02)', () => {
     const badCss = `
-      .hud { backdrop-filter: blur(12px); box-shadow: 0 4px 12px #000; text-shadow: 0 0 8px cyan; }
-      .hero { background: linear-gradient(90deg, #000, #111); }
+      .hud { backdrop-filter: blur(12px); box-shadow: 0 4px 12px #000; text-shadow: 0 0 8px cyan; max-height: 90vh; }
+      .hero { background: linear-gradient(90deg, #000, #111); text-transform: uppercase; }
+      .spin { animation: hs-spin 1s linear infinite; }
+      .hs-tab { color: var(--hs-optimal); }
+      .hs-bad-hex { border-color: #56D4F5; }
       @font-face { src: url("https://cdn.example.com/plex.woff2"); }
     `;
     const errs = lintCssContent(badCss, 'static/rack-wall/dist/styles.css');
     expect(errs.some((e) => e.includes('backdrop-filter'))).toBe(true);
     expect(errs.some((e) => e.includes('box-shadow'))).toBe(true);
     expect(errs.some((e) => e.includes('text-shadow'))).toBe(true);
+    expect(errs.some((e) => e.includes('vh'))).toBe(true);
     expect(errs.some((e) => e.includes('linear-gradient'))).toBe(true);
+    expect(errs.some((e) => e.includes('text-transform: uppercase'))).toBe(true);
+    expect(errs.some((e) => e.includes('infinite'))).toBe(true);
+    expect(errs.some((e) => e.includes('--hs-optimal'))).toBe(true);
+    expect(errs.some((e) => e.includes('certified cyan hex'))).toBe(true);
     expect(errs.some((e) => e.includes('cdn.example.com'))).toBe(true);
+  });
+
+  it('enforces §6.12 optimal adjacency rule and required baseline/assets copy in copy-lint (UI-V2-12, B8)', () => {
+    const leaked = lintCopyText('<button>Plan optimal wave</button>', 'static/rack-wall/src/tabs/McpCaptainTab.tsx');
+    expect(leaked.some((v) => v.includes('"optimal"'))).toBe(true);
+
+    const leakedTs = lintCopyText("export const LABEL = 'Plan optimal wave';", 'static/shared/labels.ts');
+    expect(leakedTs.some((v) => v.includes('"optimal"'))).toBe(true);
+
+    const allowed = lintCopyText('<span>Optimal ✓ Dual certificate verified</span>', 'static/rack-wall/src/command/SolvePlanDrawer.tsx');
+    expect(allowed).toEqual([]);
+
+    const missingBaseline = lintRequiredSavingsBaseline('<div>Saves $1,200</div>', 'static/rack-wall/src/tabs/WavesTab.tsx');
+    expect(missingBaseline.length).toBe(1);
+    expect(missingBaseline[0]).toContain('GREEDY_BASELINE_LABEL');
+
+    const repoCopy = auditCopy(process.cwd());
+    expect(repoCopy.violations).toEqual([]);
+    expect(repoCopy.ok).toBe(true);
   });
 
   it('catches eval(), new Function(), blob: URIs, and external URLs in bundled JS (UI-D8)', () => {

@@ -108,7 +108,7 @@ describe('WP-13 Surface 1 — Free JSM Portal Remote-Hands Cut-Sheet (`portal-ui
     await waitFor(() => expect(getByTestId('portal-cutsheet-view')).toBeTruthy());
 
     expect(container.textContent).toContain('Hall H1 › Row C2 › Rack R12 › Node N03 › GPU 4');
-    expect(container.textContent).toContain('SCHEMATIC');
+    expect(container.textContent).toContain('Schematic');
 
     const tapBtn = getByTestId('btn-tap-to-scan') as HTMLButtonElement;
     expect(tapBtn.disabled).toBe(true);
@@ -260,7 +260,7 @@ describe('WP-13 Surface 2 — IssuePanel (Wave + Bridge State + Latest-Attempt D
 
     const waveView = render(<IssuePanel extension={{ issue: { key: 'ITO-401' } }} />);
     await waitFor(() => expect(waveView.getByTestId('issue-panel-wave')).toBeTruthy());
-    expect(waveView.container.textContent).toContain('1/1 VERIFIED');
+    expect(waveView.container.textContent).toContain('1 of 1 swaps verified');
     expect(waveView.getByTestId('issue-panel-bridge-state').textContent).toContain('PENDING');
     expect(waveView.container.textContent).toContain('NOC_SIMULATED');
     cleanup();
@@ -285,8 +285,8 @@ describe('WP-13 Surface 2 — IssuePanel (Wave + Bridge State + Latest-Attempt D
 
     const rmaView = render(<IssuePanel extension={{ issue: { key: 'ITO-501' } }} />);
     await waitFor(() => expect(rmaView.getByTestId('issue-panel-rma')).toBeTruthy());
-    expect(rmaView.getByTestId('lemon-ring-badge').textContent).toContain('LEMON ×2');
-    expect(rmaView.getByTestId('issue-panel-escalation-pack').textContent).toContain('Generate Escalation Pack');
+    expect(rmaView.getByTestId('lemon-ring-badge').textContent).toContain('Lemon ×2');
+    expect(rmaView.getByTestId('issue-panel-escalation-pack').textContent).toContain('Generate escalation pack');
   });
 });
 
@@ -390,5 +390,45 @@ describe('WP-13 Surface 3 — AdminPage 6-Step Setup Wizard (T-UX-37..42)', () =
     fireEvent.click(getByTestId('btn-seed-demo'));
     await waitFor(() => expect(getByTestId('seed-job-progress').textContent).toContain('100%'));
     expect(calls.some((c) => c.fn === 'seedDemo')).toBe(true);
+  });
+
+  it('completes Quick Start demo hall setup in <= 3 clicks with aria-live progress and Open rack wall CTA (UI-V2-04)', async () => {
+    const calls: string[] = [];
+    setMockBridge(async (fn) => {
+      calls.push(fn);
+      if (fn === 'admin.getSetup') {
+        return {
+          ok: true,
+          config: { opsProjectKey: 'ITO', jsmAvailable: true },
+          cages: [],
+          publicKeys: { custody: [], bridge: [] },
+          webtriggerUrls: { telemetryIngest: null, netboxAck: null },
+          validatorHeartbeat: null,
+          openIntegrityFindings: [],
+        };
+      }
+      if (fn === 'rotateSigningKey') return { ok: true, keyId: 'cus-qs-01', publicKeyB64: 'PUB' };
+      if (fn === 'rotateHmac') return { ok: true, keyId: 'hmac-qs-01', secretOnce: 'QS_SECRET_ONCE' };
+      if (fn === 'probeCapabilities') return { ok: true, capabilities: { jsmAvailable: true } };
+      if (fn === 'seedDemo') return { ok: true, jobId: '01J0000000000000000000QS01', coalesced: false };
+      if (fn === 'getJob') {
+        return {
+          ok: true,
+          job: { job_id: '01J0000000000000000000QS01', job_type: 'SEED_DEMO', status: 'DONE', progress_ppm: 1_000_000 },
+        };
+      }
+      return { ok: true };
+    });
+
+    const { getByTestId } = render(<AdminPage />);
+    await waitFor(() => expect(getByTestId('btn-quickstart-setup')).toBeTruthy());
+    fireEvent.click(getByTestId('btn-quickstart-setup'));
+    await waitFor(() => expect(getByTestId('btn-open-rack-wall')).toBeTruthy());
+    expect(getByTestId('quickstart-checklist').getAttribute('aria-live')).toBe('polite');
+    expect(calls).toContain('saveSetup');
+    expect(calls).toContain('rotateSigningKey');
+    expect(calls).toContain('rotateHmac');
+    expect(calls).toContain('probeCapabilities');
+    expect(calls).toContain('seedDemo');
   });
 });

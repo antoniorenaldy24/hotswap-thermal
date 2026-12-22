@@ -1,30 +1,47 @@
 /**
- * "Drawing Set" Color Palette, WCAG Contrast, CIELAB ΔE & Color-Vision Simulation (`UI-D4`).
+ * "Drawing Set v2: Carbon Sheet" Color Palette, WCAG 2.2 Contrast, CIELAB ΔE & Color-Vision Simulation
+ * (`05_UI_UX_REALTIME_DEMO.md` v2.2 §6.0 UI-D4 & §6.1).
  *
- * Ensures HEALTHY cells remain quiet achromatic graphite (`#1B232D`) while every active
- * hardware state remains distinguishable under normal vision, deuteranopia, and protanopia
- * (always paired with path-drawn Canvas/SVG glyphs — never color alone).
+ * - Dark palette (Global page): neutral carbon ground `#0E0F10`, quiet achromatic `#1E1F22` HEALTHY cells
+ *   with zero per-cell stroke, cyan `#56D4F5` reserved exclusively for certified artifacts.
+ * - Light palette (IssuePanel, Admin, Portal): pure `#FFFFFF` ground matching Jira, WCAG 2.2 AA checked
+ *   hues, with solid-vs-outline fill-style distinction between fault and warn under deuteranopia.
+ * - `readCanvasPaletteFromCss()` reads live CSS custom properties via `getComputedStyle` so the Canvas 2D
+ *   renderer contains zero hardcoded hex literals.
  */
 
 export const DRAWING_SET_PALETTE = {
-  bg0: '#0B0F14',
-  bg1: '#111821',
-  bg2: '#18212C',
-  line: '#243041',
-  text1: '#E6EDF3',
-  text2: '#9FB0C3',
-  text3: '#6B7C8F',
+  // Neutral carbon surfaces & ink (dark)
+  ground: '#0E0F10',
+  surface: '#18191B',
+  raise: '#232427',
+  ink1: '#EDEBE7',
+  ink2: '#ABA9A4',
+  ink3: '#93918C',
+  rule: 'rgba(237, 235, 231, 0.09)',
+  edge: 'rgba(237, 235, 231, 0.16)',
+  rackFrame: 'rgba(237, 235, 231, 0.10)',
+
+  // Legacy property aliases preserved for test compatibility
+  bg0: '#0E0F10',
+  bg1: '#18191B',
+  bg2: '#232427',
+  line: 'rgba(237, 235, 231, 0.10)',
+  text1: '#EDEBE7',
+  text2: '#ABA9A4',
+  text3: '#93918C',
 
   // Active cell states
-  healthy: '#1B232D',
-  healthyStroke: '#263241',
+  healthy: '#1E1F22',
+  healthyStroke: '#1E1F22',
   warn: '#E3B341',
   fault: '#F0603C',
   bay: '#D16BD6',
-  swap: '#E6EDF3',
-  emptyStroke: '#3A4656',
+  bayFill: '#251229',
+  swap: '#EDEBE7',
+  emptyStroke: 'rgba(237, 235, 231, 0.42)',
   optimal: '#56D4F5',
-  greedy: '#9FB0C3',
+  greedy: '#ABA9A4',
   verified: '#57D28A',
 
   // Drift overlay verdicts
@@ -32,8 +49,124 @@ export const DRAWING_SET_PALETTE = {
   driftUnrecorded: '#F59E42',
   driftWalkdown: '#E5534B',
   driftConflict: '#FF7AB2',
-  driftUnobserved: '#5B6B7F',
+  driftUnobserved: '#8A8883',
 } as const;
+
+export const CARBON_LIGHT_PALETTE = {
+  ground: '#FFFFFF',
+  surface: '#F6F6F4',
+  raise: '#ECECE9',
+  ink1: '#1B1B19',
+  ink2: '#4D4B47',
+  ink3: '#63615C',
+  healthy: '#E4E4E0',
+  warn: '#946000',
+  fault: '#B03A0A',
+  bay: '#A3239E',
+  bayFill: '#F4E6F3',
+  swap: '#1B1B19',
+  optimal: '#0A6A92',
+  greedy: '#4D4B47',
+  verified: '#126D36',
+  driftStale: '#8A6A00',
+  driftUnrecorded: '#B45309',
+  driftWalkdown: '#B91C1C',
+  driftConflict: '#BE185D',
+  driftUnobserved: '#63615C',
+} as const;
+
+export interface ResolvedCanvasPalette {
+  ground: string;
+  surface: string;
+  raise: string;
+  ink1: string;
+  ink2: string;
+  ink3: string;
+  rule: string;
+  rackFrame: string;
+  healthy: string;
+  emptyStroke: string;
+  warn: string;
+  fault: string;
+  bay: string;
+  bayFill: string;
+  swap: string;
+  optimal: string;
+  greedy: string;
+  verified: string;
+  driftStale: string;
+  driftUnrecorded: string;
+  driftWalkdown: string;
+  driftConflict: string;
+  driftUnobserved: string;
+}
+
+export function getDefaultCanvasPalette(): ResolvedCanvasPalette {
+  return {
+    ground: DRAWING_SET_PALETTE.ground,
+    surface: DRAWING_SET_PALETTE.surface,
+    raise: DRAWING_SET_PALETTE.raise,
+    ink1: DRAWING_SET_PALETTE.ink1,
+    ink2: DRAWING_SET_PALETTE.ink2,
+    ink3: DRAWING_SET_PALETTE.ink3,
+    rule: DRAWING_SET_PALETTE.rule,
+    rackFrame: DRAWING_SET_PALETTE.rackFrame,
+    healthy: DRAWING_SET_PALETTE.healthy,
+    emptyStroke: DRAWING_SET_PALETTE.emptyStroke,
+    warn: DRAWING_SET_PALETTE.warn,
+    fault: DRAWING_SET_PALETTE.fault,
+    bay: DRAWING_SET_PALETTE.bay,
+    bayFill: DRAWING_SET_PALETTE.bayFill,
+    swap: DRAWING_SET_PALETTE.swap,
+    optimal: DRAWING_SET_PALETTE.optimal,
+    greedy: DRAWING_SET_PALETTE.greedy,
+    verified: DRAWING_SET_PALETTE.verified,
+    driftStale: DRAWING_SET_PALETTE.driftStale,
+    driftUnrecorded: DRAWING_SET_PALETTE.driftUnrecorded,
+    driftWalkdown: DRAWING_SET_PALETTE.driftWalkdown,
+    driftConflict: DRAWING_SET_PALETTE.driftConflict,
+    driftUnobserved: DRAWING_SET_PALETTE.driftUnobserved,
+  };
+}
+
+/** Reads live Carbon Sheet CSS variables from the DOM (`UI-V2-01`: 0 hex literals in renderer). */
+export function readCanvasPaletteFromCss(el?: Element | null): ResolvedCanvasPalette {
+  const fallback = getDefaultCanvasPalette();
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') {
+    return fallback;
+  }
+  const target = el ?? document.documentElement;
+  const cs = getComputedStyle(target);
+  const pick = (name: string, fb: string) => {
+    const val = cs.getPropertyValue(name).trim();
+    return val || fb;
+  };
+  return {
+    ground: pick('--hs-ground', fallback.ground),
+    surface: pick('--hs-surface', fallback.surface),
+    raise: pick('--hs-raise', fallback.raise),
+    ink1: pick('--hs-ink-1', fallback.ink1),
+    ink2: pick('--hs-ink-2', fallback.ink2),
+    ink3: pick('--hs-ink-3', fallback.ink3),
+    rule: pick('--hs-rule', fallback.rule),
+    rackFrame: pick('--hs-rack-frame', fallback.rackFrame),
+    healthy: pick('--hs-cell', fallback.healthy),
+    emptyStroke: pick('--hs-cell-empty', fallback.emptyStroke),
+    warn: pick('--hs-warn', fallback.warn),
+    fault: pick('--hs-fault', fallback.fault),
+    bay: pick('--hs-bay', fallback.bay),
+    bayFill: pick('--hs-bay-fill', fallback.bayFill),
+    swap: pick('--hs-swap', fallback.swap),
+    optimal: pick('--hs-optimal', fallback.optimal),
+    greedy: pick('--hs-greedy', fallback.greedy),
+    verified: pick('--hs-verified', fallback.verified),
+    driftStale: pick('--hs-drift-stale', fallback.driftStale),
+    driftUnrecorded: pick('--hs-drift-unrecorded', fallback.driftUnrecorded),
+    driftWalkdown: pick('--hs-drift-walkdown', fallback.driftWalkdown),
+    driftConflict: pick('--hs-drift-conflict', fallback.driftConflict),
+    driftUnobserved: pick('--hs-drift-unobserved', fallback.driftUnobserved),
+  };
+}
 
 export interface Rgb {
   r: number; // 0..255
@@ -112,7 +245,8 @@ export function deltaE76(a: Rgb, b: Rgb): number {
 
 /**
  * Viénot / Machado linear-RGB dichromacy simulation matrices (severity = 1.0).
- * Used in `T-UX-PALETTE` to assert active state pairs stay separable under deuteranopia & protanopia.
+ * Used in `T-UX-PALETTE` to assert active state pairs stay separable under deuteranopia & protanopia
+ * on BOTH dark and light palettes (`UI-D4`).
  */
 export function simulateColorVision(rgb: Rgb, mode: 'NORMAL' | 'DEUTERANOPIA' | 'PROTANOPIA'): Rgb {
   if (mode === 'NORMAL') return rgb;

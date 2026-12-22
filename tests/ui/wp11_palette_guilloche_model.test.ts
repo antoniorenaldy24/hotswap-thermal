@@ -4,6 +4,7 @@
  * (`T-UX-01`, `T-UX-04..07`, `T-UX-12`, `T-UX-14..16`, `T-PERF-UI`, `UI-D3..UI-D7`).
  */
 import { describe, expect, it } from 'vitest';
+import { evaluateBadBay } from '../../src/core/hazardEngine';
 import { solveWavePlan } from '../../src/core/mcfSolver';
 import { buildSolverInputFromSeedWorld, generateSeedWorld, HERO_BAD_BAY_SLOT } from '../../src/core/seederModel';
 import type { HallViewResponse } from '../../static/shared/apiTypes';
@@ -11,6 +12,7 @@ import { tamperCertificateCopy, verifyCertificateDetailed } from '../../static/s
 import { STATE_GLYPH_SVG_PATHS } from '../../static/shared/glyphs';
 import { generateGuillocheGeometry, GUILLOCHE_SEGMENTS } from '../../static/shared/guilloche';
 import {
+  CARBON_LIGHT_PALETTE,
   contrastRatio,
   deltaE76,
   DRAWING_SET_PALETTE,
@@ -18,6 +20,8 @@ import {
   labChroma,
   simulateColorVision,
 } from '../../static/shared/palette';
+import { computePopoverPosition } from '../../static/shared/ExplainPopover';
+import { deriveSlotDiagnosisText } from '../../static/rack-wall/src/command/SlotDrawer';
 import {
   buildArrowPath,
   CELL_SIZE,
@@ -30,7 +34,10 @@ import {
   hitTestLassoRect,
   hitTestRackWall,
 } from '../../static/rack-wall/src/command/rackWallModel';
-import { drawDynamicRackWallFrame } from '../../static/rack-wall/src/command/rackWallRenderer';
+import {
+  drawDynamicRackWallFrame,
+  SWAP_DASH_ANIM_MS,
+} from '../../static/rack-wall/src/command/rackWallRenderer';
 
 function buildHallViewFromSeedWorld(): HallViewResponse {
   const world = generateSeedWorld({ seed: 20261222, profile: 'S' });
@@ -135,14 +142,34 @@ describe('WP-11 UI-D3 / UI-D4: Drawing Set Palette, Contrast, Colorblind ΔE & P
     expect(labChroma(DRAWING_SET_PALETTE.healthy)).toBeLessThanOrEqual(12);
     expect(labChroma(DRAWING_SET_PALETTE.greedy)).toBeLessThanOrEqual(14); // Neutral baseline reference
 
-    // WCAG 2.2 AA contrast: primary >= 7:1, secondary >= 4.5:1
+    // WCAG 2.2 AA contrast: Carbon Dark (`ink1 >= 12:1`, `ink2 >= 6:1`, `ink3 >= 4.5:1`, `optimal >= 8:1`)
     expect(contrastRatio(DRAWING_SET_PALETTE.text1, DRAWING_SET_PALETTE.bg0)).toBeGreaterThanOrEqual(12);
     expect(contrastRatio(DRAWING_SET_PALETTE.text2, DRAWING_SET_PALETTE.bg1)).toBeGreaterThanOrEqual(6);
+    expect(contrastRatio(DRAWING_SET_PALETTE.text3, DRAWING_SET_PALETTE.bg1)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(DRAWING_SET_PALETTE.optimal, DRAWING_SET_PALETTE.bg0)).toBeGreaterThanOrEqual(8);
+
+    // WCAG 2.2 AA contrast: Carbon Light across ground, surface, raise, and healthy (`UI-D4`, B8)
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.ink1, CARBON_LIGHT_PALETTE.ground)).toBeGreaterThanOrEqual(12);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.ink1, CARBON_LIGHT_PALETTE.raise)).toBeGreaterThanOrEqual(10);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.ink2, CARBON_LIGHT_PALETTE.surface)).toBeGreaterThanOrEqual(6);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.ink2, CARBON_LIGHT_PALETTE.raise)).toBeGreaterThanOrEqual(6);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.ink3, CARBON_LIGHT_PALETTE.surface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.ink3, CARBON_LIGHT_PALETTE.raise)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.optimal, CARBON_LIGHT_PALETTE.surface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.optimal, CARBON_LIGHT_PALETTE.raise)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.fault, CARBON_LIGHT_PALETTE.ground)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.fault, CARBON_LIGHT_PALETTE.raise)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.warn, CARBON_LIGHT_PALETTE.surface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.warn, CARBON_LIGHT_PALETTE.raise)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.bay, CARBON_LIGHT_PALETTE.surface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.bay, CARBON_LIGHT_PALETTE.raise)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.verified, CARBON_LIGHT_PALETTE.surface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(CARBON_LIGHT_PALETTE.verified, CARBON_LIGHT_PALETTE.raise)).toBeGreaterThanOrEqual(4.5);
+    expect(labChroma(CARBON_LIGHT_PALETTE.healthy)).toBeLessThanOrEqual(8);
   });
 
-  it('guarantees ΔE separation of every active hardware state from HEALTHY under normal, deuteranopia & protanopia vision', () => {
-    const activeStates = [
+  it('guarantees ΔE separation of every active hardware state from HEALTHY under normal, deuteranopia & protanopia vision on BOTH dark and light palettes (UI-D4, B8)', () => {
+    const darkActive = [
       DRAWING_SET_PALETTE.fault,
       DRAWING_SET_PALETTE.warn,
       DRAWING_SET_PALETTE.bay,
@@ -150,18 +177,33 @@ describe('WP-11 UI-D3 / UI-D4: Drawing Set Palette, Contrast, Colorblind ΔE & P
       DRAWING_SET_PALETTE.optimal,
       DRAWING_SET_PALETTE.verified,
     ];
-    const healthyRgb = hexToRgb(DRAWING_SET_PALETTE.healthy);
+    const darkHealthyRgb = hexToRgb(DRAWING_SET_PALETTE.healthy);
+    const lightActive = [
+      CARBON_LIGHT_PALETTE.fault,
+      CARBON_LIGHT_PALETTE.warn,
+      CARBON_LIGHT_PALETTE.bay,
+      CARBON_LIGHT_PALETTE.optimal,
+      CARBON_LIGHT_PALETTE.verified,
+    ];
+    const lightHealthyRgb = hexToRgb(CARBON_LIGHT_PALETTE.healthy);
 
     for (const mode of ['NORMAL', 'DEUTERANOPIA', 'PROTANOPIA'] as const) {
-      const simHealthy = simulateColorVision(healthyRgb, mode);
-      for (const hex of activeStates) {
+      const simDarkHealthy = simulateColorVision(darkHealthyRgb, mode);
+      for (const hex of darkActive) {
         const simState = simulateColorVision(hexToRgb(hex), mode);
-        expect(deltaE76(simHealthy, simState)).toBeGreaterThanOrEqual(35);
+        expect(deltaE76(simDarkHealthy, simState)).toBeGreaterThanOrEqual(35);
       }
       // Optimal cyan vs Greedy neutral dashed remains distinct
       const simOpt = simulateColorVision(hexToRgb(DRAWING_SET_PALETTE.optimal), mode);
       const simGreedy = simulateColorVision(hexToRgb(DRAWING_SET_PALETTE.greedy), mode);
       expect(deltaE76(simOpt, simGreedy)).toBeGreaterThanOrEqual(14);
+
+      // Light palette CVD separation vs light neutral healthy (#E4E4E0)
+      const simLightHealthy = simulateColorVision(lightHealthyRgb, mode);
+      for (const hex of lightActive) {
+        const simState = simulateColorVision(hexToRgb(hex), mode);
+        expect(deltaE76(simLightHealthy, simState)).toBeGreaterThanOrEqual(40);
+      }
     }
 
     // Every non-healthy state has a non-empty vector path glyph (zero Unicode font tofu)
@@ -272,13 +314,78 @@ describe('WP-11 T-UX-01 / 04..07 / 12 / 14..16 & T-PERF-UI: Rack Wall Model, Arr
       );
     }
 
-    // Hall Tilt projects a quadratic 3D parabola distinct from planar cubic Bézier
-    const sampleArrow = optArrows[0]!;
-    const flat = buildArrowPath(sampleArrow, 1100, 560, { scale: 1, tx: 10, ty: 10 }, false);
-    const tilted = buildArrowPath(sampleArrow, 1100, 560, { scale: 1, tx: 10, ty: 10 }, true);
-    expect(flat.d).toContain(' C');
-    expect(tilted.d).toContain(' Q');
-    expect(tilted.d).not.toBe(flat.d);
+    // Hall Tilt projects a quadratic 3D parabola distinct from planar cubic Bézier AND stays clamped within viewport
+    for (const arrow of optArrows) {
+      if (arrow.differs) {
+        expect(arrow.deltaLabel.length, `arrow ${arrow.slotPath} deltaLabel`).toBeGreaterThan(0);
+      }
+      const flat = buildArrowPath(arrow, 1100, 560, { scale: 1, tx: 10, ty: 10 }, false);
+      const tilted = buildArrowPath(arrow, 1100, 560, { scale: 1, tx: 10, ty: 10 }, true);
+      expect(flat.d).toContain(' C');
+      expect(tilted.d).toContain(' Q');
+      expect(tilted.d).not.toBe(flat.d);
+      expect(flat.bbox.minX).toBeGreaterThanOrEqual(0);
+      expect(flat.bbox.minY).toBeGreaterThanOrEqual(0);
+      expect(flat.bbox.maxX).toBeLessThanOrEqual(1100);
+      expect(flat.bbox.maxY).toBeLessThanOrEqual(560);
+      expect(tilted.bbox.minX).toBeGreaterThanOrEqual(0);
+      expect(tilted.bbox.minY).toBeGreaterThanOrEqual(0);
+      expect(tilted.bbox.maxX).toBeLessThanOrEqual(1100);
+      expect(tilted.bbox.maxY).toBeLessThanOrEqual(560);
+    }
+
+    // Popover position clamps inside viewport and flips above when anchored near bottom edge (`UI-V2-06`)
+    const nearRightBottom = computePopoverPosition(
+      { left: 1020, right: 1180, top: 660, bottom: 690 },
+      400,
+      300,
+      1200,
+      700,
+    );
+    expect(nearRightBottom.left).toBeGreaterThanOrEqual(12);
+    expect(nearRightBottom.left + 400).toBeLessThanOrEqual(1200);
+    expect(nearRightBottom.top).toBeGreaterThanOrEqual(12);
+    expect(nearRightBottom.top + 300).toBeLessThanOrEqual(700);
+    expect(nearRightBottom.flipped).toBe(true);
+
+    // SlotDrawer diagnosis fallback NEVER emits "No card or bay pattern" when bay is QUARANTINED (`UI-V2-07`)
+    const realBayEval = evaluateBadBay({
+      slotPath: HERO_BAD_BAY_SLOT,
+      cooling: 'AIR',
+      currentBayState: 'QUARANTINED',
+      bayClearedAtMs: 0,
+      nowMs: 1_766_400_000_000,
+      events: [],
+    });
+    const diag = deriveSlotDiagnosisText({
+      slot: {
+        slot_path: HERO_BAD_BAY_SLOT,
+        node_path: 'H1.C2.R12.N03',
+        rack_path: 'H1.C2.R12',
+        hall: 'H1',
+        row_code: 'C2',
+        gpu_index: 4,
+        chassis_type: 'HGX-H100-8GPU',
+        cooling_class: 'AIR',
+        required_sku: 'H100-SXM5-80G',
+        home_cage_id: 'SPC-B',
+        installed_sn: 'DEMO-H100-00102',
+        slot_state: 'FAULTED',
+        bay_state: 'QUARANTINED',
+        bay_cleared_at: 0,
+        bay_reason: '2 distinct GPUs failed XID:79 in 30d',
+      },
+      unit: null,
+      faults30d: [],
+      bayEvaluation: { ...realBayEval, headline: undefined },
+      bayExplain: realBayEval.explain,
+      impact: { slotPath: HERO_BAD_BAY_SLOT, rateCentsHr: 0, ckptPenaltyCents: 0 },
+      impactExplain: realBayEval.explain,
+      activeAssignments: [],
+      ok: true,
+    });
+    expect(diag).not.toContain('No card or bay pattern');
+    expect(diag).toContain('Bay quarantined');
   });
 
   it('verifies Dual Certificate L1+L2 under 150ms budget and detects local Perturb & Swap tampers cleanly (T-UX-14..16)', () => {
@@ -402,5 +509,63 @@ describe('WP-11 T-UX-01 / 04..07 / 12 / 14..16 & T-PERF-UI: Rack Wall Model, Arr
     expect(rects).toBeGreaterThanOrEqual(2048 * runs);
     expect(avgMs).toBeLessThanOrEqual(4); // SSOT 06 §9.4: <= 4 ms draw per frame at 2,048 cells
     expect(lastActive).toBe(false); // UI-D6: 0 idle rAF frames!
+
+    // SSOT v2.2 UI-D4/UI-D6: SWAP_IN_PROGRESS marches for 1200 ms on entry then settles static (0 idle rAF)
+    const swapModel = decodeHallViewCells(hv);
+    swapModel.cells[0]!.slotState = 'SWAP_IN_PROGRESS';
+    const swapEnteredAtMs = new Map<number, number>([[0, 2000]]);
+    const activeSwapFrame = drawDynamicRackWallFrame(
+      fakeCtx,
+      null,
+      swapModel,
+      layout,
+      {
+        scale: 1,
+        tx: 0,
+        ty: 0,
+        dpr: 2,
+        viewportW: 1200,
+        viewportH: 600,
+        selectedIndex: -1,
+        multiSelected: new Set(),
+        hoveredIndex: -1,
+        filterMask: mask,
+        driftOverlay: false,
+        verifiedIndices: new Set(),
+        tilted: false,
+        reducedMotion: false,
+        pulses: [],
+        swapEnteredAtMs,
+      },
+      2500,
+    );
+    expect(activeSwapFrame.activeAnimation).toBe(true);
+
+    const settledSwapFrame = drawDynamicRackWallFrame(
+      fakeCtx,
+      null,
+      swapModel,
+      layout,
+      {
+        scale: 1,
+        tx: 0,
+        ty: 0,
+        dpr: 2,
+        viewportW: 1200,
+        viewportH: 600,
+        selectedIndex: -1,
+        multiSelected: new Set(),
+        hoveredIndex: -1,
+        filterMask: mask,
+        driftOverlay: false,
+        verifiedIndices: new Set(),
+        tilted: false,
+        reducedMotion: false,
+        pulses: [],
+        swapEnteredAtMs,
+      },
+      2000 + SWAP_DASH_ANIM_MS + 50,
+    );
+    expect(settledSwapFrame.activeAnimation).toBe(false);
   });
 });

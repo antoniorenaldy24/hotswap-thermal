@@ -1,20 +1,21 @@
 /**
  * 60fps Hybrid Static (`OffscreenCanvas`) + Dynamic Canvas 2D Rack Wall Renderer
- * (`05_UI_UX_REALTIME_DEMO.md` §6.3, `UI-D4`, `UI-D6`, `T-PERF-UI`).
+ * (`05_UI_UX_REALTIME_DEMO.md` v2.2 §6.3, `UI-D4`, `UI-D6`, `UI-V2-01`, `UI-V2-05`, `T-PERF-UI`).
  *
- * Performance & Honesty Invariants:
- * - Static grid, rack frames, band labels, and 45° magenta bay-hatch pattern live on an
- *   `OffscreenCanvas` (fallback to HTMLCanvasElement when unavailable) redrawn ONLY on resize/zoom.
- * - Dynamic layer draws all 2,048 cells in <= 4 ms using Float32Array coordinates.
- * - `HEALTHY` cells render in quiet achromatic graphite (`#1B232D` fill + `#263241` stroke).
- * - Path-drawn Canvas glyphs (`×`, `!`, `⊘`, `⇄`, `✓`, drift glyphs) guarantee zero font-glyph tofu.
- * - Zero idle motion: returns `activeAnimation: false` when no pulse/ripple/marching dash is active
- *   so 0 rAF frames execute at idle (`UI-D6`).
+ * Carbon Sheet v2.2 Invariants:
+ * - ZERO hardcoded hex literals — reads live tokens via `ResolvedCanvasPalette` (`readCanvasPaletteFromCss`).
+ * - `HEALTHY` cells render as quiet flat `#1E1F22` with ZERO per-cell stroke; one crisp `--hs-rack-frame` per rack.
+ * - Inverted blast-radius hover (§5.1): cells OUTSIDE the hovered job domain dim to `0.30`; cells INSIDE stay `1.0`
+ *   so FAULTED & BAY_QUARANTINED cells pop at 100% strength.
+ * - Selection, multi-select, and keyboard focus rings use `ink-1` (`#EDEBE7`), NEVER cyan (`UI-D4`).
+ * - `SWAP_IN_PROGRESS` dash marches for `1,200 ms` on state entry then settles static (`0` idle rAF frames!).
  */
 import type { DriftVerdict } from '../../../../src/contracts/enums';
 import { drawStateGlyphCanvas, type StateGlyphKind } from '../../../shared/glyphs';
-import { DRAWING_SET_PALETTE } from '../../../shared/palette';
+import { getDefaultCanvasPalette, type ResolvedCanvasPalette } from '../../../shared/palette';
 import { CELL_SIZE, type DecodedHallModel, type RackWallLayout } from './rackWallModel';
+
+export const SWAP_DASH_ANIM_MS = 1200;
 
 export interface ActiveCellPulse {
   slotIndex: number;
@@ -30,14 +31,19 @@ export interface RackWallRenderState {
   viewportW: number;
   viewportH: number;
   selectedIndex: number;
+  focusedIndex?: number;
   multiSelected: ReadonlySet<number>;
   hoveredIndex: number;
+  hoveredDomainId?: string;
   filterMask: Uint8Array;
   driftOverlay: boolean;
   verifiedIndices: ReadonlySet<number>;
   tilted: boolean;
   reducedMotion: boolean;
   pulses: readonly ActiveCellPulse[];
+  /** Epoch/perf timestamp when SWAP_IN_PROGRESS slots entered state (1.2s bounded march, then 0 idle rAF) */
+  swapEnteredAtMs?: ReadonlyMap<number, number>;
+  palette?: ResolvedCanvasPalette;
 }
 
 export interface StaticLayerCache {
@@ -46,16 +52,26 @@ export interface StaticLayerCache {
   key: string;
 }
 
-const DRIFT_STYLE: Record<DriftVerdict, { fill: string; glyph: StateGlyphKind } | null> = {
-  CONVERGED: null,
-  IN_FLIGHT: null,
-  NETBOX_STALE: { fill: DRAWING_SET_PALETTE.driftStale, glyph: 'DRIFT_STALE' },
-  UNRECORDED_SWAP: { fill: DRAWING_SET_PALETTE.driftUnrecorded, glyph: 'DRIFT_UNRECORDED' },
-  WALKDOWN_REQ: { fill: DRAWING_SET_PALETTE.driftWalkdown, glyph: 'DRIFT_WALKDOWN' },
-  CONFLICT_3WAY: { fill: DRAWING_SET_PALETTE.driftConflict, glyph: 'DRIFT_CONFLICT' },
-  CONVERGED_UNOBSERVED: { fill: DRAWING_SET_PALETTE.driftUnobserved, glyph: 'DRIFT_UNOBSERVED' },
-  UNVERIFIED_DIVERGENCE: { fill: DRAWING_SET_PALETTE.driftConflict, glyph: 'DRIFT_CONFLICT' },
-};
+function resolveDriftStyle(
+  verdict: DriftVerdict,
+  pal: ResolvedCanvasPalette,
+): { fill: string; glyph: StateGlyphKind } | null {
+  switch (verdict) {
+    case 'NETBOX_STALE':
+      return { fill: pal.driftStale, glyph: 'DRIFT_STALE' };
+    case 'UNRECORDED_SWAP':
+      return { fill: pal.driftUnrecorded, glyph: 'DRIFT_UNRECORDED' };
+    case 'WALKDOWN_REQ':
+      return { fill: pal.driftWalkdown, glyph: 'DRIFT_WALKDOWN' };
+    case 'CONFLICT_3WAY':
+    case 'UNVERIFIED_DIVERGENCE':
+      return { fill: pal.driftConflict, glyph: 'DRIFT_CONFLICT' };
+    case 'CONVERGED_UNOBSERVED':
+      return { fill: pal.driftUnobserved, glyph: 'DRIFT_UNOBSERVED' };
+    default:
+      return null;
+  }
+}
 
 function createOffscreenOrCanvas(w: number, h: number): OffscreenCanvas | HTMLCanvasElement {
   if (typeof OffscreenCanvas !== 'undefined') {
@@ -67,16 +83,16 @@ function createOffscreenOrCanvas(w: number, h: number): OffscreenCanvas | HTMLCa
   return c;
 }
 
-/** Creates a crisp 8×8 45° magenta hatch CanvasPattern for quarantined/inspection bays. */
 function buildBayHatchPattern(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  pal: ResolvedCanvasPalette,
 ): CanvasPattern | null {
   const tile = createOffscreenOrCanvas(8, 8);
   const tctx = tile.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!tctx) return null;
-  tctx.fillStyle = '#251229';
+  tctx.fillStyle = pal.bayFill;
   tctx.fillRect(0, 0, 8, 8);
-  tctx.strokeStyle = DRAWING_SET_PALETTE.bay;
+  tctx.strokeStyle = pal.bay;
   tctx.lineWidth = 1.25;
   tctx.beginPath();
   tctx.moveTo(-2, 6);
@@ -87,15 +103,13 @@ function buildBayHatchPattern(
   return ctx.createPattern(tile as CanvasImageSource, 'repeat');
 }
 
-/**
- * Rebuilds the static grid/rack/label OffscreenCanvas only when viewport/zoom/layout changes.
- */
 export function ensureStaticLayerCache(
   prev: StaticLayerCache | null,
   layout: RackWallLayout,
-  state: Pick<RackWallRenderState, 'scale' | 'tx' | 'ty' | 'dpr' | 'viewportW' | 'viewportH'>,
+  state: Pick<RackWallRenderState, 'scale' | 'tx' | 'ty' | 'dpr' | 'viewportW' | 'viewportH' | 'palette'>,
 ): StaticLayerCache {
-  const key = `${Math.round(state.viewportW)}x${Math.round(state.viewportH)}@${state.dpr.toFixed(2)}:${state.scale.toFixed(3)}:${state.tx.toFixed(1)}:${state.ty.toFixed(1)}:${layout.bands.length}`;
+  const pal = state.palette ?? getDefaultCanvasPalette();
+  const key = `${Math.round(state.viewportW)}x${Math.round(state.viewportH)}@${state.dpr.toFixed(2)}:${state.scale.toFixed(3)}:${state.tx.toFixed(1)}:${state.ty.toFixed(1)}:${layout.bands.length}:${pal.ground}`;
   if (prev && prev.key === key) return prev;
 
   const pw = Math.max(1, Math.round(state.viewportW * state.dpr));
@@ -106,51 +120,45 @@ export function ensureStaticLayerCache(
 
   if (ctx) {
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
-    ctx.fillStyle = DRAWING_SET_PALETTE.bg0;
+    ctx.fillStyle = pal.ground;
     ctx.fillRect(0, 0, state.viewportW, state.viewportH);
 
     ctx.save();
     ctx.translate(state.tx, state.ty);
     ctx.scale(state.scale, state.scale);
 
-    // Subtle engineering-sheet band baseline rules & rack borders
     ctx.lineWidth = 1 / Math.max(0.5, state.scale);
-    ctx.font = '600 10px "IBM Plex Mono", monospace';
+    ctx.font = '500 10px "IBM Plex Mono", monospace';
     ctx.textBaseline = 'top';
 
     for (const band of layout.bands) {
-      // Left row-band drafting label (`C1`..`C4`)
-      ctx.fillStyle = DRAWING_SET_PALETTE.text2;
+      ctx.fillStyle = pal.ink2;
       ctx.fillText(band.rowCode, 8, band.y + 4);
 
-      // Horizontal datum rule along top of band
-      ctx.strokeStyle = '#18222E';
+      ctx.strokeStyle = pal.rule;
       ctx.beginPath();
       ctx.moveTo(6, band.y - 12);
       ctx.lineTo(layout.worldWidth - 12, band.y - 12);
       ctx.stroke();
 
       for (const rk of band.racks) {
-        ctx.strokeStyle = DRAWING_SET_PALETTE.line;
+        // Single quiet frame per rack (no per-cell healthy borders — UI-D4)
+        ctx.strokeStyle = pal.rackFrame;
         ctx.strokeRect(rk.x - 3, rk.y - 3, rk.width + 6, rk.height + 6);
 
-        ctx.fillStyle = rk.cooling === 'LIQUID_CDU' ? DRAWING_SET_PALETTE.optimal : DRAWING_SET_PALETTE.text2;
-        ctx.font = '600 8.5px "IBM Plex Mono", monospace';
+        ctx.fillStyle = rk.cooling === 'LIQUID_CDU' ? pal.ink1 : pal.ink3;
+        ctx.font = '500 8.5px "IBM Plex Mono", monospace';
         ctx.fillText(rk.cooling === 'LIQUID_CDU' ? `${rk.rackCode}·LC` : rk.rackCode, rk.x - 2, rk.y - 12);
       }
     }
 
     ctx.restore();
-    hatchPattern = buildBayHatchPattern(ctx);
+    hatchPattern = buildBayHatchPattern(ctx, pal);
   }
 
   return { canvas, hatchPattern, key };
 }
 
-/**
- * Renders one dynamic frame over the cached static layer.
- * Returns `{ activeAnimation, drawMs }` so caller schedules rAF ONLY while `activeAnimation === true`.
- */
 export function drawDynamicRackWallFrame(
   ctx: CanvasRenderingContext2D,
   staticCache: StaticLayerCache | null,
@@ -160,19 +168,14 @@ export function drawDynamicRackWallFrame(
   nowMs: number,
 ): { activeAnimation: boolean; drawMs: number } {
   const t0 = typeof performance !== 'undefined' ? performance.now() : nowMs;
+  const pal = state.palette ?? getDefaultCanvasPalette();
   let activeAnimation = false;
 
   ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
   if (staticCache) {
-    ctx.drawImage(
-      staticCache.canvas as CanvasImageSource,
-      0,
-      0,
-      state.viewportW,
-      state.viewportH,
-    );
+    ctx.drawImage(staticCache.canvas as CanvasImageSource, 0, 0, state.viewportW, state.viewportH);
   } else {
-    ctx.fillStyle = DRAWING_SET_PALETTE.bg0;
+    ctx.fillStyle = pal.ground;
     ctx.fillRect(0, 0, state.viewportW, state.viewportH);
   }
 
@@ -184,8 +187,8 @@ export function drawDynamicRackWallFrame(
   const showSerialSuffix = !state.tilted && state.scale >= 4.0;
   const invScale = 1 / Math.max(0.5, state.scale);
   const hatch = staticCache?.hatchPattern ?? null;
+  const activeDomain = state.hoveredDomainId || '';
 
-  // Viewport culling bounds in world space
   const visMinX = -state.tx / state.scale - CELL_SIZE;
   const visMaxX = (state.viewportW - state.tx) / state.scale + CELL_SIZE;
   const visMinY = -state.ty / state.scale - CELL_SIZE;
@@ -199,96 +202,93 @@ export function drawDynamicRackWallFrame(
 
     const c = model.cells[i]!;
     const matched = state.filterMask[i] !== 0;
-    ctx.globalAlpha = matched ? 1 : 0.2;
+    // Inverted blast-radius hover (§5.1): cells outside the hovered domain dim to 30%, inside stay 100%!
+    const outsideHoveredDomain = activeDomain !== '' && c.domainId !== activeDomain;
+    ctx.globalAlpha = !matched ? 0.2 : outsideHoveredDomain ? 0.3 : 1;
 
     const isBayBlocked = c.bayState === 'QUARANTINED' || c.bayState === 'INSPECTION';
     const isVerified = state.verifiedIndices.has(i);
 
-    let fill: string | CanvasPattern = DRAWING_SET_PALETTE.healthy;
-    let stroke: string = DRAWING_SET_PALETTE.healthyStroke;
+    let fill: string | CanvasPattern = pal.healthy;
+    let stroke: string | null = null;
     let glyph: StateGlyphKind | null = null;
-    let glyphColor: string = DRAWING_SET_PALETTE.bg0;
+    let glyphColor: string = pal.ground;
     let isDashedSwap = false;
 
-    const driftStyle = state.driftOverlay && c.driftVerdict ? DRIFT_STYLE[c.driftVerdict] : null;
+    const driftStyle = state.driftOverlay && c.driftVerdict ? resolveDriftStyle(c.driftVerdict, pal) : null;
     if (driftStyle) {
       fill = driftStyle.fill;
-      stroke = driftStyle.fill;
       glyph = driftStyle.glyph;
-      glyphColor = DRAWING_SET_PALETTE.bg0;
+      glyphColor = pal.ground;
     } else if (isBayBlocked) {
-      fill = hatch ?? '#2B1630';
-      stroke = DRAWING_SET_PALETTE.bay;
+      fill = hatch ?? pal.bayFill;
+      stroke = pal.bay;
       glyph = 'BAY_SLASH';
-      glyphColor = DRAWING_SET_PALETTE.bay;
+      glyphColor = pal.bay;
     } else if (isVerified) {
-      fill = DRAWING_SET_PALETTE.verified;
-      stroke = DRAWING_SET_PALETTE.verified;
+      fill = pal.verified;
       glyph = 'VERIFIED_CHECK';
-      glyphColor = DRAWING_SET_PALETTE.bg0;
+      glyphColor = pal.ground;
     } else if (c.slotState === 'FAULTED') {
-      fill = DRAWING_SET_PALETTE.fault;
-      stroke = DRAWING_SET_PALETTE.fault;
+      fill = pal.fault;
       glyph = 'FAULT_X';
-      glyphColor = DRAWING_SET_PALETTE.bg0;
+      glyphColor = pal.ground;
     } else if (c.slotState === 'WARN') {
-      fill = DRAWING_SET_PALETTE.warn;
-      stroke = DRAWING_SET_PALETTE.warn;
+      fill = pal.warn;
       glyph = 'WARN_BANG';
-      glyphColor = DRAWING_SET_PALETTE.bg0;
+      glyphColor = pal.ground;
     } else if (c.slotState === 'SWAP_IN_PROGRESS') {
-      fill = DRAWING_SET_PALETTE.bg2;
-      stroke = DRAWING_SET_PALETTE.swap;
+      fill = pal.raise;
+      stroke = pal.swap;
       glyph = 'SWAP_ARROWS';
-      glyphColor = DRAWING_SET_PALETTE.swap;
+      glyphColor = pal.swap;
       isDashedSwap = true;
     } else if (c.slotState === 'EMPTY') {
-      fill = DRAWING_SET_PALETTE.bg0;
-      stroke = DRAWING_SET_PALETTE.emptyStroke;
+      fill = pal.ground;
+      stroke = pal.emptyStroke;
     }
 
     ctx.fillStyle = fill;
     ctx.fillRect(x, y, CELL_SIZE, CELL_SIZE);
 
-    ctx.lineWidth = Math.max(0.85, invScale);
-    ctx.strokeStyle = stroke;
-    if (isDashedSwap) {
+    if (isDashedSwap && stroke) {
+      ctx.lineWidth = Math.max(0.9, invScale);
+      ctx.strokeStyle = stroke;
       ctx.setLineDash([3, 2]);
+      const enteredAt = state.swapEnteredAtMs?.get(i);
+      const elapsed = enteredAt !== undefined ? nowMs - enteredAt : SWAP_DASH_ANIM_MS;
       const isVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
-      if (!state.reducedMotion && isVisible) {
-        ctx.lineDashOffset = -((nowMs * 0.015) % 5);
+      if (!state.reducedMotion && isVisible && elapsed >= 0 && elapsed < SWAP_DASH_ANIM_MS) {
+        ctx.lineDashOffset = -((elapsed * 0.015) % 5);
         activeAnimation = true;
       }
       ctx.strokeRect(x + 0.5, y + 0.5, CELL_SIZE - 1, CELL_SIZE - 1);
       ctx.setLineDash([]);
       ctx.lineDashOffset = 0;
-    } else {
+    } else if (stroke) {
+      ctx.lineWidth = Math.max(0.85, invScale);
+      ctx.strokeStyle = stroke;
       ctx.strokeRect(x + 0.4, y + 0.4, CELL_SIZE - 0.8, CELL_SIZE - 0.8);
     }
 
-    // Subtle drift corner tick when not in full drift overlay
     if (!state.driftOverlay && c.hasDrift) {
-      ctx.fillStyle = DRAWING_SET_PALETTE.driftStale;
+      ctx.fillStyle = pal.driftStale;
       ctx.fillRect(x + CELL_SIZE - 3, y, 3, 3);
     }
 
-    // Path-drawn state glyph (never Unicode font glyphs)
     if (glyph && !showSerialSuffix) {
       drawStateGlyphCanvas(ctx, glyph, x + CELL_SIZE * 0.5, y + CELL_SIZE * 0.5, CELL_SIZE * 0.82, glyphColor);
     }
 
-    // Semantic Zoom labels (`>= 2.5x` GPU index; `>= 4.0x` 5-char serial suffix; hidden during Hall Tilt)
     if (showSerialSuffix && c.serialSuffix) {
       ctx.fillStyle =
-        c.slotState === 'HEALTHY' || c.slotState === 'SWAP_IN_PROGRESS'
-          ? DRAWING_SET_PALETTE.text1
-          : DRAWING_SET_PALETTE.bg0;
-      ctx.font = '600 3.1px "IBM Plex Mono", monospace';
+        c.slotState === 'HEALTHY' || c.slotState === 'SWAP_IN_PROGRESS' ? pal.ink1 : pal.ground;
+      ctx.font = '500 3.1px "IBM Plex Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(c.serialSuffix, x + CELL_SIZE * 0.5, y + CELL_SIZE * 0.5);
     } else if (showGpuIdx) {
-      ctx.fillStyle = c.slotState === 'HEALTHY' ? DRAWING_SET_PALETTE.text2 : DRAWING_SET_PALETTE.bg0;
+      ctx.fillStyle = c.slotState === 'HEALTHY' ? pal.ink2 : pal.ground;
       ctx.font = '500 4.5px "IBM Plex Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -298,35 +298,44 @@ export function drawDynamicRackWallFrame(
 
   ctx.globalAlpha = 1;
 
-  // Hover 2px outline
+  // Hover 1.5px ink-1 outline
   if (state.hoveredIndex >= 0 && state.hoveredIndex < n) {
     const hx = layout.cellX[state.hoveredIndex]!;
     const hy = layout.cellY[state.hoveredIndex]!;
-    ctx.strokeStyle = DRAWING_SET_PALETTE.text1;
-    ctx.lineWidth = Math.max(1.5, 2 * invScale);
+    ctx.strokeStyle = pal.ink1;
+    ctx.lineWidth = Math.max(1.4, 1.8 * invScale);
     ctx.strokeRect(hx - 1, hy - 1, CELL_SIZE + 2, CELL_SIZE + 2);
   }
 
-  // Multi-select rings
+  // Multi-select rings (achromatic ink-1, NEVER cyan — UI-D4)
   if (state.multiSelected.size > 0) {
-    ctx.strokeStyle = DRAWING_SET_PALETTE.optimal;
-    ctx.lineWidth = Math.max(1.4, 1.8 * invScale);
+    ctx.strokeStyle = pal.ink1;
+    ctx.lineWidth = Math.max(1.4, 1.6 * invScale);
     for (const idx of state.multiSelected) {
       if (idx < 0 || idx >= n) continue;
       ctx.strokeRect(layout.cellX[idx]! - 1.5, layout.cellY[idx]! - 1.5, CELL_SIZE + 3, CELL_SIZE + 3);
     }
   }
 
-  // Primary selected thick ring
+  // Keyboard-focused cell ring (`UI-V2-12`: 2px ink-1 ring while ARIA grid stays sr-only)
+  if (state.focusedIndex !== undefined && state.focusedIndex >= 0 && state.focusedIndex < n) {
+    const fx = layout.cellX[state.focusedIndex]!;
+    const fy = layout.cellY[state.focusedIndex]!;
+    ctx.strokeStyle = pal.ink1;
+    ctx.lineWidth = Math.max(1.8, 2 * invScale);
+    ctx.strokeRect(fx - 2.5, fy - 2.5, CELL_SIZE + 5, CELL_SIZE + 5);
+  }
+
+  // Primary selected thick ink-1 ring (NEVER cyan — UI-D4)
   if (state.selectedIndex >= 0 && state.selectedIndex < n) {
     const sx = layout.cellX[state.selectedIndex]!;
     const sy = layout.cellY[state.selectedIndex]!;
-    ctx.strokeStyle = DRAWING_SET_PALETTE.optimal;
-    ctx.lineWidth = Math.max(2, 2.5 * invScale);
+    ctx.strokeStyle = pal.ink1;
+    ctx.lineWidth = Math.max(2, 2.4 * invScale);
     ctx.strokeRect(sx - 2, sy - 2, CELL_SIZE + 4, CELL_SIZE + 4);
   }
 
-  // Bounded event pulses: Fault arrival 3×400ms (1200ms) or Portal→Wall single seat ripple (600ms)
+  // Bounded event pulses: Fault 3×400ms (1200ms) or Portal→Wall ripple (600ms)
   if (!state.reducedMotion && state.pulses.length > 0) {
     for (const p of state.pulses) {
       if (p.slotIndex < 0 || p.slotIndex >= n) continue;
@@ -340,7 +349,7 @@ export function drawDynamicRackWallFrame(
       const radius = CELL_SIZE * (0.65 + phase * 1.6);
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - phase);
-      ctx.strokeStyle = p.kind === 'FAULT' ? DRAWING_SET_PALETTE.fault : DRAWING_SET_PALETTE.verified;
+      ctx.strokeStyle = p.kind === 'FAULT' ? pal.fault : pal.verified;
       ctx.lineWidth = Math.max(1.5, 2 * invScale);
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);

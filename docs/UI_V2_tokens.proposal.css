@@ -1,0 +1,448 @@
+/*
+ * HOTSWAP-THERMAL — UI-V2 "Carbon Sheet" token proposal (replaces static/shared/styles/tokens.css §tokens + base utilities)
+ * Status: approved 2026-12-22 (SSOT 05 v2.2, section 6.1). Not wired into any build yet. Spec: docs/UI_V2_REDESIGN_SPEC.md (UI-V2-01).
+ *
+ * Rules this file keeps (check-ui-dist.ts + SSOT UI-D8):
+ *   external CSS only, no inline style, no shadows, no gradient functions, no blur filters, no data: fonts, no external URLs.
+ * Contrast: every text/state pair below was checked with a11y-enforcer contrast.py (WCAG 2.2). Ratios are in the comments.
+ * Legacy aliases at the end keep existing var(--hs-bg-0) etc. working during migration.
+ */
+
+/* ---------- Fonts (OFL, bundled by Vite from node_modules; zero network at runtime) ---------- */
+/* Add devDependency @fontsource-variable/instrument-sans (OFL 1.1). Keep @fontsource/ibm-plex-mono (400, 500).        */
+/* If the package's wdth file is used instead of the wght file, tables can use font-stretch: 87.5% and IBM Plex Sans     */
+/* Condensed can be dropped. Verify the axis in the bundled file before removing Plex Sans Condensed (UI-V2-01).          */
+@font-face {
+  font-family: 'Instrument Sans';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 700;
+  src: url('@fontsource-variable/instrument-sans/files/instrument-sans-latin-wght-normal.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: dark;
+
+  /* ---------- Ground & surfaces (dark, global page) ---------- */
+  --hs-ground: #0E0F10;        /* stage AND chrome share one ground; structure comes from space, not panels        */
+  --hs-surface: #18191B;       /* drawer, popover, dialog. 1.09:1 vs ground + 1px rule (taste wants 1.3; see spec §2.4) */
+  --hs-raise: #232427;         /* hover fill, pressed segment, selected row                                        */
+
+  /* ---------- Ink (text) ---------- */
+  --hs-ink-1: #EDEBE7;         /* 16.12 ground · 14.78 surface · 13.04 raise                                       */
+  --hs-ink-2: #ABA9A4;         /*  8.17 ground ·  7.49 surface ·  6.61 raise                                       */
+  --hs-ink-3: #93918C;         /*  6.09 ground ·  5.59 surface ·  4.93 raise  (old --hs-text-3 failed at 3.79–4.49) */
+
+  /* ---------- Lines: ink at low alpha, never an opaque slate ---------- */
+  --hs-rule: rgba(237, 235, 231, 0.09);   /* between panes, under a table head. Decorative (1.22:1)               */
+  --hs-edge: rgba(237, 235, 231, 0.16);   /* quiet control edge where the label already identifies the control  */
+  --hs-field: rgba(237, 235, 231, 0.40);  /* input/select boundary: 3.39 ground · 3.40 surface (WCAG 1.4.11 >= 3) */
+
+  /* ---------- Rack Wall cells ---------- */
+  --hs-cell: #1E1F22;          /* HEALTHY fill, no stroke. Intentionally quiet (1.16:1); state is in the ARIA grid    */
+  --hs-cell-empty: rgba(237, 235, 231, 0.42);  /* EMPTY outline 3.61:1                                               */
+  --hs-rack-frame: rgba(237, 235, 231, 0.10);  /* one outline per rack, not per cell                                  */
+
+  /* ---------- State hues (UI-D4 values unchanged; used ONLY for data, never for chrome) ---------- */
+  --hs-fault: #F0603C;         /* 5.89 ground · 5.06 vs cell. Glyph x                                               */
+  --hs-warn: #E3B341;          /* 9.86 ground · 8.47 vs cell. Glyph !                                               */
+  --hs-bay: #D16BD6;           /* 6.20 ground · 5.32 vs cell. Glyph + 45deg hatch                                   */
+  --hs-swap: var(--hs-ink-1);  /* dash, marches 1.2s on entry then static (0 idle rAF). Glyph swap arrows           */
+  --hs-verified: #57D28A;      /* 10.04 ground · 8.63 vs cell. Glyph check                                          */
+  --hs-optimal: #56D4F5;       /* 11.08 ground. The ONLY place cyan appears: certified plan, Optimal arcs, seal     */
+  --hs-greedy: var(--hs-ink-2);/* reference baseline: 1px, 50% opacity, dashed 4/4 (recedes behind certified)        */
+
+  /* Drift ratios are on ground; all pass 4.5 on surface. On raise some drop to 4.19-4.38: use ink-1 text, hue in glyph */
+  --hs-drift-stale: #F2CC60;       /* 12.41 */
+  --hs-drift-unrecorded: #F59E42;  /*  9.00 */
+  --hs-drift-walkdown: #E5534B;    /*  5.18 */
+  --hs-drift-conflict: #FF7AB2;    /*  7.93 */
+  --hs-drift-unobserved: #8A8883;  /*  5.42 (was blue-slate #5B6B7F) */
+
+  /* ---------- Action ---------- */
+  --hs-action-fill: var(--hs-ink-1);   /* the one filled button per view: ground label on ink fill, 16.12:1        */
+  --hs-action-ink: var(--hs-ground);
+  --hs-focus: var(--hs-ink-1);         /* 2px outline, offset 2px; 16.12 ground · 14.78 surface. Never cyan        */
+
+  /* ---------- Type ---------- */
+  --hs-font-sans: 'Instrument Sans', 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --hs-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Consolas, monospace;  /* machine identifiers only */
+
+  --hs-fs-micro: 12px;    /* mono identifiers in dense tables, chart ticks, ticker                                  */
+  --hs-fs-label: 13px;    /* control labels, metric labels, table heads (sentence case, 500)                        */
+  --hs-fs-body: 14px;     /* drawer and sheet text                                                                  */
+  --hs-fs-lead: 16px;     /* sheet lead line, section heads                                                         */
+  --hs-fs-title: 20px;    /* drawer title, sheet headline                                                           */
+  --hs-fs-figure: 28px;   /* secondary figures (drawer savings)                                                     */
+  --hs-fs-ribbon: 40px;   /* Rack wall ribbon figure: fixed, 42px line fits the 48/56px ribbon                       */
+  --hs-fs-hero: clamp(40px, 4.4vw, 64px);       /* one hero figure per sheet, sheets 2-5. Never in the ribbon       */
+  --hs-fs-monument: clamp(56px, 6vw, 88px);     /* demo close card / certified savings moment only                  */
+
+  --hs-lh-tight: 1.05;
+  --hs-lh-ui: 1.35;
+  --hs-lh-body: 1.5;
+  --hs-fw-regular: 400;
+  --hs-fw-medium: 500;
+  --hs-fw-title: 560;     /* variable weight: titles and figures                                                    */
+  --hs-fw-strong: 600;
+  --hs-track-display: -0.02em;
+
+  /* ---------- Space (4px base) & shape ---------- */
+  --hs-s-1: 4px;
+  --hs-s-2: 8px;
+  --hs-s-3: 12px;
+  --hs-s-4: 16px;
+  --hs-s-5: 24px;
+  --hs-s-6: 32px;
+  --hs-s-7: 48px;
+  --hs-s-8: 64px;
+  --hs-r-ctl: 4px;        /* buttons, inputs, chips                                                                 */
+  --hs-r-pop: 6px;        /* popovers, menus, dialogs. Drawers are edge-attached: 0                                 */
+  --hs-target: 32px;      /* control height on the global page (>= 24px WCAG 2.5.8)                                 */
+  --hs-target-touch: 44px;/* portal and any touch-first surface                                                     */
+
+  /* ---------- Shell geometry (UI-V2-03) ---------- */
+  --hs-masthead-h: 48px;
+  --hs-ribbon-h: 56px;     /* Rack wall from 1100px wide; 48px below that and on other sheets */
+  --hs-cmdbar-h: 44px;
+  --hs-ticker-h: 24px;
+  --hs-drawer-w: clamp(320px, 32vw, 400px);
+  --hs-cage-rail-w: 112px;
+
+  /* ---------- Motion (UI-V2-06). Movement and colour are separate so reduced motion can drop only movement ---------- */
+  --hs-dur-press: 80ms;
+  --hs-dur-hover: 140ms;
+  --hs-dur-state: 200ms;   /* tabs, toggles, popover open                                                          */
+  --hs-dur-exit: 140ms;    /* everything closes faster than it opens                                               */
+  --hs-dur-drawer: 280ms;  /* drawer push + wall FLIP                                                              */
+  --hs-dur-tilt: 480ms;
+  --hs-dur-hero: 600ms;    /* arrow delta morph, KPI causality leader (SSOT)                                       */
+  --hs-stagger: 40ms;
+  --hs-ease-standard: cubic-bezier(0.2, 0, 0, 1);   /* SSOT easing: state changes in place                        */
+  --hs-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);   /* drawers, popovers, tilt arriving                           */
+  --hs-ease-exit: cubic-bezier(0.4, 0, 1, 1);       /* leaving                                                     */
+  --hs-move-press: 0.97;                            /* press scale                                                 */
+}
+
+/* ---------- Light-safe variant: IssuePanel, Admin page, JSM portal on a light host ---------- */
+[data-hs-theme='light'] {
+  color-scheme: light;
+  --hs-ground: #FFFFFF;        /* matches the Jira issue view; no grey box inside a white page                     */
+  --hs-surface: #F6F6F4;
+  --hs-raise: #ECECE9;
+  --hs-ink-1: #1B1B19;         /* 17.25 ground · 15.94 surface · 14.57 raise */
+  --hs-ink-2: #4D4B47;         /*  8.70 · 8.04 · 7.35 */
+  --hs-ink-3: #63615C;         /*  6.19 · 5.72 · 5.23 */
+  --hs-rule: rgba(27, 27, 25, 0.10);
+  --hs-edge: rgba(27, 27, 25, 0.18);
+  --hs-field: rgba(27, 27, 25, 0.52);   /* 3.55 ground · 3.46 surface */
+  --hs-cell: #E4E4E0;
+  --hs-cell-empty: rgba(27, 27, 25, 0.50);  /* 3.32 */
+  --hs-rack-frame: rgba(27, 27, 25, 0.12);
+  --hs-fault: #B03A0A;         /* 6.08 · 5.62 · 5.13 (was #C2410C: 4.37 on raise) */
+  --hs-warn: #946000;          /* 5.34 · 4.94 · 4.51 (was #A16207: 4.38 on old bg-2) */
+  --hs-bay: #A3239E;           /* 6.38 · 5.90 · 5.39 (magenta, consistent with dark; was purple #9333EA) */
+  --hs-verified: #126D36;      /* 6.43 · 5.94 · 5.43 (was #15803D: 4.24 on raise) */
+  --hs-optimal: #0A6A92;       /* 6.02 · 5.56 · 5.08 (was #0284C7: 4.10 on white) */
+  --hs-drift-stale: #8A6A00;
+  --hs-drift-unrecorded: #B45309;
+  --hs-drift-walkdown: #B91C1C;
+  --hs-drift-conflict: #BE185D;
+  --hs-drift-unobserved: #63615C;
+  --hs-action-fill: var(--hs-ink-1);
+  --hs-action-ink: #FFFFFF;
+}
+
+/* Reduced motion: movement tokens collapse to 0; colour/opacity changes stay so state changes are still visible. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --hs-dur-drawer: 0ms;
+    --hs-dur-tilt: 0ms;
+    --hs-dur-hero: 0ms;
+    --hs-stagger: 0ms;
+    --hs-move-press: 1;
+  }
+}
+
+/* ---------- Base ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--hs-ground);
+  color: var(--hs-ink-1);
+  font-family: var(--hs-font-sans);
+  font-size: var(--hs-fs-body);
+  line-height: var(--hs-lh-body);
+  font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+:where(button, a, input, select, textarea, summary, [tabindex='0']):focus-visible {
+  outline: 2px solid var(--hs-focus);
+  outline-offset: 2px;
+}
+
+/* Hidden-for-everyone-but-AT. The Rack Wall ARIA grid uses .hs-sr-only (never revealed on focus); the canvas draws the focus ring. */
+.hs-sr-only {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  inline-size: 1px !important;
+  block-size: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* ---------- Type roles (sentence case everywhere; no tracked capitals) ---------- */
+.hs-label {               /* replaces .hs-meta (147 uses): a label you read, not a stamp */
+  font-family: var(--hs-font-sans);
+  font-size: var(--hs-fs-label);
+  font-weight: var(--hs-fw-medium);
+  line-height: var(--hs-lh-ui);
+  color: var(--hs-ink-2);
+}
+.hs-meta { /* legacy alias during migration: same as .hs-label, no uppercase */
+  font-family: var(--hs-font-sans);
+  font-size: var(--hs-fs-label);
+  font-weight: var(--hs-fw-medium);
+  line-height: var(--hs-lh-ui);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--hs-ink-2);
+}
+.hs-id {                  /* machine identifiers: slot paths, serials, hashes, request ids */
+  font-family: var(--hs-font-mono);
+  font-size: var(--hs-fs-micro);
+  font-variant-numeric: tabular-nums slashed-zero;
+  color: var(--hs-ink-1);
+}
+.hs-mono { font-family: var(--hs-font-mono); font-variant-numeric: tabular-nums; }
+.hs-title {
+  margin: 0;
+  font-size: var(--hs-fs-title);
+  font-weight: var(--hs-fw-title);
+  line-height: var(--hs-lh-ui);
+  letter-spacing: -0.01em;
+}
+.hs-lead { margin: 0; font-size: var(--hs-fs-lead); line-height: var(--hs-lh-body); color: var(--hs-ink-2); max-inline-size: 64ch; }
+.hs-figure, .hs-num-hero {
+  font-family: var(--hs-font-sans);
+  font-size: var(--hs-fs-figure);
+  font-weight: var(--hs-fw-title);
+  line-height: var(--hs-lh-tight);
+  letter-spacing: var(--hs-track-display);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.hs-hero, .hs-num-display {
+  font-family: var(--hs-font-sans);
+  font-size: var(--hs-fs-hero);
+  font-weight: var(--hs-fw-title);
+  line-height: var(--hs-lh-tight);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.hs-hero-unit { font-size: 0.42em; font-weight: var(--hs-fw-medium); letter-spacing: 0; color: var(--hs-ink-2); }
+.hs-monument, .hs-num-monument {
+  font-family: var(--hs-font-sans);
+  font-size: var(--hs-fs-monument);
+  font-weight: var(--hs-fw-title);
+  line-height: 0.95;
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+kbd, .hs-kbd {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 18px;
+  block-size: 18px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--hs-raise);
+  color: var(--hs-ink-2);
+  font-family: var(--hs-font-mono);
+  font-size: 11px;  /* the only sub-12px text: a key cap inside a labelled control */
+  line-height: 1;
+}
+
+/* ---------- Controls ---------- */
+.hs-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hs-s-2);
+  min-block-size: var(--hs-target);
+  padding: 0 var(--hs-s-3);
+  background: transparent;
+  color: var(--hs-ink-1);
+  border: 1px solid var(--hs-edge);
+  border-radius: var(--hs-r-ctl);
+  font-size: var(--hs-fs-label);
+  font-weight: var(--hs-fw-medium);
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.hs-btn:hover:not(:disabled) { background: var(--hs-raise); }
+.hs-btn:disabled, .hs-btn[aria-disabled='true'] { color: var(--hs-ink-3); cursor: not-allowed; }
+.hs-btn-primary {            /* exactly one per view */
+  background: var(--hs-action-fill);
+  color: var(--hs-action-ink);
+  border-color: var(--hs-action-fill);
+}
+.hs-btn-primary:hover:not(:disabled) { background: var(--hs-ink-2); border-color: var(--hs-ink-2); }
+.hs-btn-quiet { border-color: transparent; color: var(--hs-ink-2); }
+.hs-btn-quiet:hover:not(:disabled) { color: var(--hs-ink-1); }
+.hs-btn-danger { color: var(--hs-fault); }
+.hs-btn-cert { color: var(--hs-optimal); border-color: var(--hs-optimal); } /* certificate drawer only */
+.hs-btn-icon { min-inline-size: var(--hs-target); padding: 0; }
+
+.hs-input, .hs-select {
+  min-block-size: var(--hs-target);
+  padding: 0 var(--hs-s-3);
+  background: transparent;
+  color: var(--hs-ink-1);
+  border: 1px solid var(--hs-field);
+  border-radius: var(--hs-r-ctl);
+  font-size: var(--hs-fs-body);
+}
+.hs-input::placeholder { color: var(--hs-ink-3); }
+.hs-input.hs-id { font-family: var(--hs-font-mono); font-size: var(--hs-fs-micro); }
+
+/* Segmented control: ink selection, not cyan */
+.hs-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--hs-r-ctl); background: var(--hs-surface); }
+.hs-seg-btn {
+  min-block-size: 28px;
+  padding: 0 var(--hs-s-3);
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--hs-ink-2);
+  font-size: var(--hs-fs-label);
+  font-weight: var(--hs-fw-medium);
+  text-transform: none;
+  cursor: pointer;
+}
+.hs-seg-btn[aria-pressed='true'], .hs-seg-btn[aria-checked='true'] { background: var(--hs-raise); color: var(--hs-ink-1); }
+
+/* Sheet tabs: sentence case, ink indicator. Indicator is one element moved with transform (UI-V2-06) */
+.hs-tab {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--hs-masthead-h);
+  padding: 0 var(--hs-s-3);
+  border: 0;
+  background: transparent;
+  color: var(--hs-ink-2);
+  font-size: var(--hs-fs-label);
+  font-weight: var(--hs-fw-medium);
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.hs-tab:hover { color: var(--hs-ink-1); }
+.hs-tab[aria-selected='true'] { color: var(--hs-ink-1); }
+
+/* Chips carry state, so they carry a glyph; no outlined boxes */
+.hs-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hs-s-1);
+  min-block-size: 24px;
+  padding: 0 var(--hs-s-2);
+  border-radius: var(--hs-r-ctl);
+  background: var(--hs-raise);
+  color: var(--hs-ink-2);
+  font-size: var(--hs-fs-label);
+  font-weight: var(--hs-fw-medium);
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.hs-chip-fault { color: var(--hs-fault); }
+.hs-chip-warn { color: var(--hs-warn); }
+.hs-chip-bay { color: var(--hs-bay); }
+.hs-chip-ok { color: var(--hs-verified); }
+.hs-chip-opt { color: var(--hs-optimal); } /* only beside a certificate status */
+
+/* Light theme: fault and warn differ by FILL STYLE, not hue alone (deuteranopia dE 0.013 between the two hues) */
+[data-hs-theme='light'] .hs-chip-fault { background: var(--hs-fault); color: #FFFFFF; }       /* 6.08:1 */
+[data-hs-theme='light'] .hs-chip-warn { background: var(--hs-surface); color: var(--hs-warn); outline: 1px solid var(--hs-warn); outline-offset: -1px; }
+[data-hs-theme='light'] .hs-chip-bay { background: var(--hs-surface); color: var(--hs-bay); } /* shape cue = path-drawn glyph + hatch (UI-D4) */
+
+/* ---------- Tables ---------- */
+.hs-table { inline-size: 100%; border-collapse: collapse; font-size: var(--hs-fs-body); }
+.hs-table th, .hs-table td { padding: var(--hs-s-2) var(--hs-s-3); text-align: start; vertical-align: top; }
+.hs-table th {
+  font-size: var(--hs-fs-label);
+  font-weight: var(--hs-fw-medium);
+  color: var(--hs-ink-2);
+  text-transform: none;
+  letter-spacing: 0;
+  border-block-end: 1px solid var(--hs-rule);
+  /* NOT sticky by default (P0-3). Use .hs-table-sticky inside a fixed-height .hs-scroller only. */
+}
+.hs-table td { border-block-end: 1px solid var(--hs-rule); }
+.hs-table tr:last-child td { border-block-end: 0; }
+.hs-table td.hs-num, .hs-table th.hs-num { text-align: end; font-variant-numeric: tabular-nums; }
+.hs-table .hs-nowrap { white-space: nowrap; }
+.hs-scroller { overflow: auto; overscroll-behavior: contain; }
+.hs-scroller .hs-table-sticky thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--hs-ground);  /* opaque: body rows never show through */
+}
+
+/* ---------- Structure without boxes ---------- */
+.hs-section { display: flex; flex-direction: column; gap: var(--hs-s-3); padding-block: var(--hs-s-5); border: 0; background: transparent; }
+.hs-section + .hs-section { border-block-start: 1px solid var(--hs-rule); }
+.hs-section-title { margin: 0; font-size: var(--hs-fs-lead); font-weight: var(--hs-fw-title); text-transform: none; letter-spacing: 0; color: var(--hs-ink-1); }
+.hs-surface { background: var(--hs-surface); border-radius: var(--hs-r-pop); } /* popovers/dialogs only */
+
+/* Static skeleton: no shimmer, no loop (0 idle frames). Replaced with one opacity cross-fade. */
+.hs-skel { display: block; border-radius: var(--hs-r-ctl); background: var(--hs-raise); color: transparent; }
+
+/* ---------- Motion bindings (transform/opacity/colour only; nothing animates layout) ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  .hs-btn, .hs-seg-btn, .hs-tab, .hs-chip, .hs-input, .hs-select {
+    transition:
+      background-color var(--hs-dur-hover) var(--hs-ease-standard),
+      color var(--hs-dur-hover) var(--hs-ease-standard),
+      border-color var(--hs-dur-hover) var(--hs-ease-standard),
+      transform var(--hs-dur-press) var(--hs-ease-standard);
+  }
+  .hs-btn:active:not(:disabled), .hs-seg-btn:active { transform: scale(var(--hs-move-press)); }
+}
+
+/* ---------- Legacy aliases (delete when UI-V2-02 migration is complete) ---------- */
+:root, [data-hs-theme='light'] {
+  --hs-bg-0: var(--hs-ground);
+  --hs-bg-1: var(--hs-ground);      /* panels lose their fill on purpose: space replaces boxes */
+  --hs-bg-2: var(--hs-surface);
+  --hs-bg-3: var(--hs-raise);
+  --hs-line: var(--hs-rule);
+  --hs-line-strong: var(--hs-edge);
+  --hs-text-1: var(--hs-ink-1);
+  --hs-text-2: var(--hs-ink-2);
+  --hs-text-3: var(--hs-ink-3);
+  --hs-ok: var(--hs-cell);
+  --hs-ok-stroke: var(--hs-rack-frame);
+  --hs-empty: var(--hs-cell-empty);
+  --hs-fs-11: var(--hs-fs-label);
+  --hs-fs-13: var(--hs-fs-label);
+  --hs-fs-16: var(--hs-fs-lead);
+  --hs-fs-24: var(--hs-fs-figure);
+  --hs-fs-56: var(--hs-fs-hero);
+  --hs-fs-88: var(--hs-fs-monument);
+  --hs-dur-fast: var(--hs-dur-hover);
+  --hs-dur-mid: var(--hs-dur-drawer);
+  --hs-ease: var(--hs-ease-standard);
+}

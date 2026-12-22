@@ -1,9 +1,6 @@
 /**
- * Iframe-Sandbox-Safe Clipboard & JSON Export Helpers (`05` §6.0 UI-D8).
- *
- * Forge Custom UI iframes may restrict `navigator.clipboard` or `<a download>` / `blob:` URIs.
- * - `CopyButton`: tries Clipboard API; on rejection exposes a pre-selected read-only input with `⌘C / Ctrl+C`.
- * - `JsonExportDialog`: uses native `<dialog>.showModal()` with Select-All + CopyButton (zero `blob:` URIs).
+ * Iframe-Sandbox-Safe Clipboard & JSON Export Helpers (`05` v2.2 UI-D8, UI-V2-02).
+ * Zero JSX `style={{}}` props; sentence case copy; accessible dismiss controls.
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
 
@@ -40,10 +37,10 @@ export function CopyButton({ value, label = 'Copy', copiedLabel = 'Copied', comp
   };
 
   return (
-    <span style={{ display: 'inline-flex', flexDirection: 'column', gap: '4px' }}>
+    <span class="hs-col-tight">
       <button
         type="button"
-        class={`hs-btn ${compact ? 'hs-btn-icon' : ''} ${state === 'COPIED' ? 'hs-btn-verified' : ''}`}
+        class={`hs-btn ${compact ? 'hs-btn-sm' : ''} ${state === 'COPIED' ? 'hs-btn-verified' : ''}`}
         onClick={() => void onCopy()}
       >
         {state === 'COPIED' ? copiedLabel : label}
@@ -59,7 +56,7 @@ export function CopyButton({ value, label = 'Copy', copiedLabel = 'Copied', comp
             aria-label="Press Cmd+C or Ctrl+C to copy"
             onFocus={(e) => (e.currentTarget as HTMLInputElement).select()}
           />
-          <span class="hs-meta">⌘C / Ctrl+C</span>
+          <span class="hs-note">⌘C / Ctrl+C</span>
         </span>
       )}
     </span>
@@ -88,7 +85,8 @@ export function JsonExportDialog({ open, title, filename, jsonText, onClose }: J
         dlg.setAttribute('open', '');
       }
     } else if (!open && dlg.open) {
-      dlg.close();
+      if (typeof dlg.close === 'function') dlg.close();
+      else dlg.removeAttribute('open');
     }
   }, [open]);
 
@@ -105,13 +103,13 @@ export function JsonExportDialog({ open, title, filename, jsonText, onClose }: J
       }}
     >
       <div class="hs-dialog-head">
-        <div>
-          <div id="hs-json-export-title" class="hs-meta" style={{ color: 'var(--hs-text-1)' }}>
+        <div class="hs-col-tight">
+          <div id="hs-json-export-title" class="hs-section-title">
             {title}
           </div>
-          <div class="hs-meta">{filename}</div>
+          <div class="hs-id hs-ink-2">{filename}</div>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div class="hs-row">
           <button
             type="button"
             class="hs-btn"
@@ -120,17 +118,17 @@ export function JsonExportDialog({ open, title, filename, jsonText, onClose }: J
               textareaRef.current?.select();
             }}
           >
-            Select All
+            Select all
           </button>
           <CopyButton value={jsonText} label="Copy JSON" />
-          <button type="button" class="hs-btn" onClick={onClose}>
+          <button type="button" class="hs-btn hs-btn-quiet" aria-label="Dismiss" onClick={onClose}>
             Close
           </button>
         </div>
       </div>
-      <div class="hs-dialog-body">
-        <p class="hs-meta" style={{ margin: '0 0 8px' }}>
-          Sandbox-safe export (zero blob: URI). Copy or save directly as {filename}.
+      <div class="hs-dialog-body hs-col">
+        <p class="hs-label hs-m-0">
+          Copy the JSON, or select all and save it as <span class="hs-id">{filename}</span>.
         </p>
         <textarea
           ref={textareaRef}
@@ -138,8 +136,7 @@ export function JsonExportDialog({ open, title, filename, jsonText, onClose }: J
           value={jsonText}
           rows={18}
           aria-label={`${title} JSON content`}
-          class="hs-input"
-          style={{ width: '100%', resize: 'vertical', lineHeight: 1.4 }}
+          class="hs-textarea"
         />
       </div>
     </dialog>
