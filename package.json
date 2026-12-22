@@ -22,6 +22,8 @@
     "schemas": "tsx tools/generate-schemas.ts",
     "build:ui": "tsx tools/build-ui.ts",
     "check-ui-dist": "tsx tools/check-ui-dist.ts",
+    "verify:dst": "tsx tools/run-dst.ts --seeds=100000",
+    "verify:tidb": "tsx tools/run-tidb-lane.ts",
     "gates": "npm run typecheck && npm run lint && npm run depcruise && npm run build:migrations && npm run check-manifest && npm run check-ddl && npm run copy-lint && npm run check-custody-deletes && npm run mcp-closure-report && npm run schemas && npm run build:ui && npm run check-ui-dist && npm run test"
   },
   "dependencies": {
@@ -47,6 +49,7 @@
     "dependency-cruiser": "^18.9.1",
     "eslint": "^10.17.0",
     "jsdom": "^29.1.1",
+    "mysql2": "^3.27.0",
     "preact": "^11.3.0",
     "qrcode-generator": "^2.0.4",
     "tsx": "^4.23.16",

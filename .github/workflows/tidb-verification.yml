@@ -44,15 +44,13 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci
-      - name: Install ephemeral mysql2 client for TiDB wire probe (never bundled in Forge)
-        run: npm install --no-save mysql2
-      - name: Execute V001 + V002 Migrations & Live Concurrency Probes on Real TiDB
+      - name: Execute 9-Probe Real TiDB 7.5 Migration, Concurrency & X8 Verification Lane
         env:
           TIDB_HOST: 127.0.0.1
           TIDB_PORT: '4000'
           TIDB_USER: root
           TIDB_DATABASE: hotswap_ci
-        run: npx tsx tools/run-tidb-lane.ts
+        run: npm run verify:tidb
 
   tla-tlc-model-check:
     name: TLA+ TLC Exhaustive Model Check (HotswapProtocol.tla)
@@ -67,4 +65,4 @@ jobs:
         working-directory: docs/formal
         run: |
           curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o /tmp/tla2tools.jar
-          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -config HotswapProtocol.cfg HotswapProtocol.tla
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -workers auto -cleanup -config HotswapProtocol.cfg HotswapProtocol.tla

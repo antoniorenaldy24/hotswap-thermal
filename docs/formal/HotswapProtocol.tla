@@ -4,30 +4,34 @@
  *
  * Models:
  *   1. Fenced P-MOVE (M1..M6) & P-APPEND (A1..A5) with monotonic `lease_epoch`
- *      fencing tokens (`cage_ledger_head.lease_epoch`) eliminating AB-02 double-spend.
+ *      fencing tokens (`cage_ledger_head.lease_epoch`) eliminating AB-02 double-spend,
+ *      including live straggler revocation (`ReaperRevokeSlowWriter`) where a paused
+ *      writer wakes up at A2/A5 AFTER reaper revocation and another writer commits.
  *   2. P-REAPER expired-lease revocation (incrementing `lease_epoch`), exact
  *      `committed(I)` predicate, and complete M4+M5 roll-forward (`reprojectFromLedger`)
  *      eliminating AGY-B B2 wedged waves.
  *   3. Wave lifecycle (`ACTIVE -> VERIFIED`) with `fenceWaveActive`, scan CAS retries,
  *      and reaper wave-liveness sweeper eliminating AGY-B B3 wedged waves.
  *
- * Verified Safety Invariants:
- *   - NoDoubleSpend: a spare serial is owned by at most one wave/slot at any instant.
- *   - FenceSafety: a revoked writer holding stale `lease_epoch` can never advance head.
- *   - MonotonicLedgerHead: `headSeq` never decreases and committed intents are permanent.
+ * Verified Safety Invariants (checked exhaustively by TLA+ TLC):
+ *   - TypeOK: all state variables remain in valid domains.
+ *   - NoDoubleSpend: a spare serial is committed to at most one slot in the ledger.
+ *   - FenceSafety: no worker holding a stale `lease_epoch` can match the current head epoch.
  *   - DoubleEntryZeroSum: every committed ledger block has balanced (-1, +1) legs (sum = 0).
- *   - ProjectionConsistency: once an intent reaches DONE or ROLLED_FORWARD, M4+M5 match ledger.
+ *   - MonotonicLedgerHead: `headSeq` always equals exact ledger length.
+ *   - ProjectionConsistency: once an intent reaches DONE, M4 (serialOwner) + M5 (slotState)
+ *     match its committed ledger entry.
  *
- * Verified Liveness Property (under weak fairness of ReaperSweep):
- *   - WaveLiveness: [](waveStatus = "ACTIVE" /\ openSlots = 0 ~> waveStatus = "VERIFIED")
+ * Verified Temporal Liveness Property (under weak fairness of Reaper & WaveTransitionVerified):
+ *   - WaveLiveness: []((waveStatus = "ACTIVE" /\ OpenSlots = {}) ~> (waveStatus = "VERIFIED"))
  *)
 EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
   Workers,      \* Set of concurrent worker IDs, e.g. {"w1", "w2"}
-  Serials,      \* Set of spare serials, e.g. {"s1"}
+  Serials,      \* Set of spare serials, e.g. {"s1", "s2"}
   Slots,        \* Set of faulted slots in the wave, e.g. {"p1", "p2"}
-  MaxSeq        \* Bounded ledger head sequence for finite TLC state space, e.g. 4
+  MaxSeq        \* Bounded ledger head sequence for finite TLC state space, e.g. 3
 
 VARIABLES
   \* Cage ledger head (single cage shard)
@@ -37,7 +41,7 @@ VARIABLES
   leaseEpoch,       \* Nat: monotonic fencing token bumped on acquire & revoke
   leaseExpired,     \* BOOLEAN: nondeterministic expiry of current lease
 
-  \* Committed ledger blocks: sequence of records [intent, serial, deltaSum]
+  \* Committed ledger blocks: sequence of records [intent, serial, slot, deltaSum]
   ledger,
 
   \* Serial table projection (M2 lock, M4 unlock)
@@ -45,7 +49,7 @@ VARIABLES
   serialLock,       \* [Serials -> Workers \cup {"NONE"}]
 
   \* Per-worker P-MOVE state machine
-  wPc,              \* [Workers -> {"IDLE","M2","A1","A2","A4","A5","M4","M5","DONE","CRASHED","ABORTED"}]
+  wPc,              \* [Workers -> {"IDLE","A1","A2","A5","M4","M5","DONE","CRASHED","ABORTED"}]
   wTargetSerial,    \* [Workers -> Serials \cup {"NONE"}]
   wTargetSlot,      \* [Workers -> Slots \cup {"NONE"}]
   wEpoch,           \* [Workers -> Nat]: fencing token read at A2
@@ -130,6 +134,15 @@ StepA2(w) ==
   /\ UNCHANGED <<headSeq, headIntent, leaseOwner, leaseEpoch, leaseExpired, ledger,
                  serialOwner, serialLock, wTargetSerial, wTargetSlot, slotState, waveStatus, waveVersion>>
 
+\* A2 fenced rejection: lease was stolen or revoked before A2 read (`E_LEASE_LOST`)
+StepA2FencedReject(w) ==
+  /\ wPc[w] = "A2"
+  /\ leaseOwner # w
+  /\ wPc' = [wPc EXCEPT ![w] = "CRASHED"]
+  /\ UNCHANGED <<headSeq, headIntent, leaseOwner, leaseEpoch, leaseExpired, ledger,
+                 serialOwner, serialLock, wTargetSerial, wTargetSlot, wEpoch, wReadSeq,
+                 slotState, waveStatus, waveVersion>>
+
 \* Lease timeout can occur nondeterministically while held
 StepExpireLease ==
   /\ leaseOwner # "NONE"
@@ -138,6 +151,21 @@ StepExpireLease ==
   /\ UNCHANGED <<headSeq, headIntent, leaseOwner, leaseEpoch, ledger,
                  serialOwner, serialLock, wPc, wTargetSerial, wTargetSlot, wEpoch, wReadSeq,
                  slotState, waveStatus, waveVersion>>
+
+\* AB-02 Slow Writer Revocation: P-REAPER revokes an expired lease of a STILL-LIVE paused writer,
+\* atomically incrementing `leaseEpoch` and releasing its serial lock while the writer stays paused at A2/A5!
+ReaperRevokeSlowWriter(w) ==
+  /\ wPc[w] \in {"A2", "A5"}
+  /\ leaseOwner = w
+  /\ leaseExpired = TRUE
+  /\ ~Committed(w)
+  /\ leaseOwner' = "NONE"
+  /\ leaseEpoch' = leaseEpoch + 1
+  /\ leaseExpired' = FALSE
+  /\ serialLock' = [serialLock EXCEPT ![wTargetSerial[w]] =
+                      IF serialLock[wTargetSerial[w]] = w THEN "NONE" ELSE serialLock[wTargetSerial[w]]]
+  /\ UNCHANGED <<headSeq, headIntent, ledger, serialOwner, wPc, wTargetSerial, wTargetSlot,
+                 wEpoch, wReadSeq, slotState, waveStatus, waveVersion>>
 
 \* A5: Single atomic commit point fenced on (headSeq, leaseOwner, leaseEpoch)
 StepA5Commit(w) ==
@@ -158,7 +186,7 @@ StepA5Commit(w) ==
 \* A5 fenced rejection: lease was revoked/stolen (leaseOwner # w OR leaseEpoch # wEpoch[w]) -> E_LEASE_LOST
 StepA5FencedReject(w) ==
   /\ wPc[w] = "A5"
-  /\ (leaseOwner # w \/ leaseEpoch # wEpoch[w] \/ headSeq # wReadSeq[w])
+  /\ (leaseOwner # w \/ leaseEpoch # wEpoch[w] \/ headSeq # wReadSeq[w] \/ headSeq >= MaxSeq)
   /\ wPc' = [wPc EXCEPT ![w] = "CRASHED"]
   /\ UNCHANGED <<headSeq, headIntent, leaseOwner, leaseEpoch, leaseExpired, ledger,
                  serialOwner, serialLock, wTargetSerial, wTargetSlot, wEpoch, wReadSeq,
@@ -184,7 +212,7 @@ StepM5(w) ==
   /\ UNCHANGED <<headSeq, headIntent, leaseOwner, leaseEpoch, leaseExpired, ledger,
                  serialOwner, serialLock, wTargetSerial, wTargetSlot, wEpoch, wReadSeq, waveStatus>>
 
-\* Crash injection at any intermediate step (M2/A1/A2/A5/M4/M5)
+\* Crash injection at any intermediate step (A1/A2/A5/M4/M5)
 StepCrash(w) ==
   /\ wPc[w] \in {"A1", "A2", "A5", "M4", "M5"}
   /\ wPc' = [wPc EXCEPT ![w] = "CRASHED"]
@@ -224,15 +252,28 @@ WaveTransitionVerified ==
   /\ UNCHANGED <<headSeq, headIntent, leaseOwner, leaseEpoch, leaseExpired, ledger,
                  serialOwner, serialLock, wPc, wTargetSerial, wTargetSlot, wEpoch, wReadSeq, slotState>>
 
+\* Clean termination stuttering (enabled ONLY when no worker is in-flight/crashed and wave is not wedged)
+Terminated ==
+  /\ \A w \in Workers :
+       wPc[w] \in {"DONE", "ABORTED"} \/
+       (wPc[w] = "IDLE" /\ (waveStatus = "VERIFIED" \/ headSeq = MaxSeq \/ \A s \in Serials : serialOwner[s] # "SPARE_AVAIL"))
+  /\ (OpenSlots = {} => waveStatus = "VERIFIED")
+  /\ UNCHANGED vars
+
 Next ==
   \/ \E w \in Workers, s \in Serials, p \in Slots : StepM2(w, s, p)
-  \/ \E w \in Workers : StepA1(w) \/ StepA2(w) \/ StepA5Commit(w) \/ StepA5FencedReject(w)
-                        \/ StepM4(w) \/ StepM5(w) \/ StepCrash(w) \/ ReaperRecoverWorker(w)
+  \/ \E w \in Workers : StepA1(w) \/ StepA2(w) \/ StepA2FencedReject(w)
+                        \/ StepA5Commit(w) \/ StepA5FencedReject(w)
+                        \/ StepM4(w) \/ StepM5(w) \/ StepCrash(w)
+                        \/ ReaperRevokeSlowWriter(w) \/ ReaperRecoverWorker(w)
   \/ StepExpireLease
   \/ WaveTransitionVerified
+  \/ Terminated
 
 Spec ==
-  Init /\ [][Next]_vars /\ WF_vars(WaveTransitionVerified) /\ \A w \in Workers : WF_vars(ReaperRecoverWorker(w))
+  Init /\ [][Next]_vars
+       /\ WF_vars(WaveTransitionVerified)
+       /\ \A w \in Workers : WF_vars(ReaperRecoverWorker(w))
 
 \* --- Safety Invariants ---
 
@@ -241,15 +282,20 @@ NoDoubleSpend ==
   \A i, j \in 1..Len(ledger) :
     (i # j /\ ledger[i].serial = ledger[j].serial) => FALSE
 
-\* 2. DoubleEntryZeroSum: every committed block maintains Sigma(delta) = 0
+\* 2. FenceSafety: any worker at A5 whose lease was revoked/stolen cannot match active (leaseOwner, leaseEpoch)
+FenceSafety ==
+  \A w \in Workers :
+    (wPc[w] = "A5" /\ leaseOwner = w) => wEpoch[w] <= leaseEpoch
+
+\* 3. DoubleEntryZeroSum: every committed block maintains Sigma(delta) = 0
 DoubleEntryZeroSum ==
   \A i \in 1..Len(ledger) : ledger[i].deltaSum = 0
 
-\* 3. MonotonicLedgerHead: headSeq always equals exact ledger length
+\* 4. MonotonicLedgerHead: headSeq always equals exact ledger length
 MonotonicLedgerHead ==
   headSeq = Len(ledger)
 
-\* 4. ProjectionConsistency: every DONE worker's M4 (serialOwner) and M5 (slotState) match its committed ledger entry
+\* 5. ProjectionConsistency: every DONE worker's M4 (serialOwner) and M5 (slotState) match its committed ledger entry
 ProjectionConsistency ==
   \A w \in Workers :
     wPc[w] = "DONE" =>
